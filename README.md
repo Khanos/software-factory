@@ -2,96 +2,75 @@
 
 Based on [ZazenCodes’ Software Factory v2](https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2), with Codex runner and installation support added in December 2026.
 
-A software factory that works through your GitHub issues. Label an issue
-`factory`, run `/factory run`, and agents decide whether it's worth building,
-write a spec, build it, test it with your own checks, review it, and open a
-pull request that closes the issue. The approver merges what it's sure of and
-hands you the rest.
+Software Factory turns labeled GitHub issues into pull requests. It scopes
+the issue, writes a spec, builds in an isolated Git worktree, runs your
+project's checks, and reviews the change before handing it off or merging it.
 
 ## Install
 
-Open Claude Code in your project and paste:
+Open Codex or Claude Code in the GitHub project that will run the factory and
+paste:
 
 ```text
-Install this software factory in this project from the reference repository:
+Install Software Factory in this project from:
+https://github.com/Khanos/software-factory
 
-https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2
+Follow INSTALL.md in that repository and use the same repository as the
+source for all files. Configure factory/checks.sh for this project and show
+me the changes before pushing or changing anything on GitHub.
 ```
 
-Your agent reads [`INSTALL.md`](INSTALL.md), copies the skill, agents, scripts
-and dashboard, fills `factory/checks.sh` with your project's real test, lint,
-typecheck and build commands, tailors the reviewers to your stack, creates the
-GitHub labels, and checks that `checks.sh` passes on `main`.
+You need a Git repository with a GitHub `origin`, Python 3.10 or later, and an
+authenticated GitHub CLI with permission to push branches, manage labels,
+and open PRs. Sign in to Codex CLI or use Claude Code 2.1.257 or later.
+See [INSTALL.md](INSTALL.md) for the file list and setup details.
 
-You need Claude Code 2.1.257 or later, `python3`, and an authenticated
-[`gh`](https://cli.github.com/) that can push to the repo.
+Commit the factory files and push them to your project's base branch. Create
+the factory labels from the install guide, then add `factory` to one small
+issue. Job worktrees start from the remote base branch, so the install needs
+to be there before the first run.
 
-## Run with Codex
+## Run the factory
 
-Install the factory into the target Git repository with [INSTALL.md](INSTALL.md).
-From that repository, use `$factory run <issue>` in Codex or run the same workflow
-from a terminal:
+| Action | Codex | Claude Code |
+| --- | --- | --- |
+| Run or resume issue 12 | `$factory run 12` | `/factory run 12` |
+| Drain the labeled queue | `$factory run` | `/factory run` |
+
+You can also run Codex from a terminal in the project root:
 
 ```bash
-factory/bin/codex-run run 12    # Run or resume issue 12
-factory/bin/codex-run run       # Drain the queue
-factory/bin/job summary        # Inspect jobs
+factory/bin/codex-run run 12
+factory/bin/job summary
 ```
 
 Codex hands approved PRs to a human by default. To allow automatic merging
-for a specific run, pass `--auto-merge`. For an escalated job, send feedback
-through `factory/bin/codex-run feedback <issue>` on stdin and run the issue again.
-
-The Codex and Claude runners share the job files, review routing, gate and
-dashboard. Use one runner per checkout at a time. Codex launches each role
-with `codex exec` and uses the CLI's configured model unless overridden in
-`factory/config.json`. Its initial concurrency is one job, with parallel
-reviewers within a job.
+for a specific run, pass `--auto-merge` to `codex-run run`. For an escalated
+job, pipe your feedback to `factory/bin/codex-run feedback <issue>` and run the
+issue again. In Claude Code, use `/factory` to ask about a job or give feedback.
 
 ## The loop
 
-```
-issues labeled `factory`
-        │
-        ▼
-intake (fable) ── NEEDS-INFO → asks the author on the issue, waits for a reply
-        │         REJECT     → says why on the issue, removes the label
-        ▼ ACCEPT, maybe rescoped; rates risk + surfaces
-route (script)    picks reviewers and models from config.json
-        ▼
-spec-writer (opus) → spec.md
-        ▼
-builder (opus) → commits, pushes, opens a draft PR "Closes #n"
-        ▼            ▲
-gate (script) ─FAIL──┤  factory/checks.sh; no reviewer runs on a failing build
-        ▼ PASS       │
-reviewers ─CHANGES───┘  code (haiku | sonnet), + ux & ui on UI changes, + security
-        ▼ all PASS
-approver (opus) ── APPROVE  → sync with main, gate again, gh pr merge
-                └─ ESCALATE → PR ready for you, issue labeled factory:needs-human
+```text
+Labeled GitHub issue
+  → intake → spec → build and open a draft PR
+  → project checks → reviewers → merge or human handoff
 ```
 
-One Claude Code session orchestrates every job, `concurrency` at a time
-(default 3). Each job gets its own git worktree and branch. All state lives in
-`factory/jobs/`, so if the session dies, `/factory run` picks every job back up.
+Intake can reject an issue or ask the author for more information. Failed
+checks or requested changes send the job back to the builder, up to the
+configured round limit. The factory refreshes the branch and runs the checks
+again before an automatic merge.
 
-## Commands
-
-```
-/factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
-/factory run <n>      one issue now
-/factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
-```
-
-You approve by merging the PR on GitHub. To change an escalated PR, tell the
-factory what you want with `/factory`. To drop a job that waits on you or on
-its author, tell the factory to reject it.
+Both runtimes share the same job files, review routing, gate, and dashboard.
+Each job has its own branch and Git worktree. Job state lives under
+`factory/jobs/`, so another run can pick up where an interrupted one stopped.
+Run one orchestrator per checkout at a time.
 
 ## The guide
 
-This folder is the companion to **A Developer's Guide to Software Factories**,
-a short PDF on how factories like this one work and how to run yours. I'll send
-you a copy when you [sign up to my newsletter](https://zazencodes.com/newsletter?utm_source=github&utm_medium=referral&utm_campaign=software-factory-claude-code-v2).
+The upstream project accompanies ZazenCodes’ **A Developer's Guide to Software
+Factories**. You can get a copy through [the ZazenCodes newsletter](https://zazencodes.com/newsletter?utm_source=github&utm_medium=referral&utm_campaign=software-factory-claude-code-v2).
 
 <p align="center">
   <a href="https://zazencodes.com/newsletter?utm_source=github&utm_medium=referral&utm_campaign=software-factory-claude-code-v2">
@@ -108,8 +87,10 @@ you a copy when you [sign up to my newsletter](https://zazencodes.com/newsletter
 ## What's in here
 
 ```
+.agents/
+  skills/factory/SKILL.md     Codex skill
 .claude/
-  skills/factory/SKILL.md     the orchestrator: queue, concurrency, the pipeline
+  skills/factory/SKILL.md     Claude Code orchestrator
   agents/
     intake.md                 fable    worth building? at what scope? risk + surfaces
     spec-writer.md            opus     spec.md
@@ -125,14 +106,14 @@ factory/
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
   bin/route                   risk + surfaces → the job's reviewers and models
+  bin/codex-run               Codex runner and queue entry point
   dashboard.html              the board
 examples/jobs/                finished jobs from a real run
 INSTALL.md                    instructions for the installing agent
 DESIGN.md                     how it works and why
 ```
 
-[`DESIGN.md`](DESIGN.md) explains each decision and lists what changed from
-[v1](../software-factory-claude-code).
+[DESIGN.md](DESIGN.md) explains the job lifecycle and how the two runtimes share it.
 
 ## Dashboard
 
@@ -169,8 +150,8 @@ They come from a test run on a small private calculator repo, with
 
 - The factory opens real PRs. Claude Code can merge approved PRs and uses your
   Claude plan. Codex uses your CLI authentication and hands PRs to a human by default.
-- Intake runs on Fable once per issue. Depending on your plan, Fable can bill
-  to usage credits rather than your plan's included usage.
+- Claude Code uses Fable for intake. Codex uses the CLI's configured model
+  unless you override it in `factory/config.json`.
 - Only issues labeled `factory` run, and only people with triage or write
   access can add labels. Issue text reaches the agents as quoted data, never
   as their instructions.
