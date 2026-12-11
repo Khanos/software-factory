@@ -150,6 +150,19 @@ def strip_decisions_block(markdown: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+def extract_artifact_block(markdown: str, tag: str) -> str | None:
+    """Extract a fenced ```markdown <tag> block (e.g. investigation, plan, adr, lessons)."""
+    pattern = re.compile(
+        rf"(?:^|\n)```(?:markdown|md)[ \t]+{re.escape(tag)}[ \t]*\n(.*?)\n```[ \t]*(?=\n|$)",
+        re.DOTALL,
+    )
+    match = pattern.search(markdown)
+    if not match:
+        return None
+    content = match.group(1).strip()
+    return content + "\n" if content else None
+
+
 def extract_visual_html(markdown: str) -> str | None:
     """Extract the HTML payload from a fenced ```html visual block."""
     match = _VISUAL_FENCE_RE.search(markdown)

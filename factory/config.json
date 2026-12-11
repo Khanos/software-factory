@@ -82,6 +82,7 @@
     },
     "visualizer": { "tier": "standard", "effort": "medium" },
     "explore": { "tier": "fast", "effort": "low" },
+    "retro": { "tier": "fast", "effort": "low" },
     "spec-writer": {
       "low":    { "tier": "fast",     "effort": "low" },
       "medium": { "tier": "standard", "effort": "medium" },
@@ -131,6 +132,7 @@
   },
   "protected_paths": [
     "factory/checks.sh",
+    "factory/index.sh",
     "factory/config.json",
     "factory/bin/*",
     "factory/lib/*",
@@ -138,6 +140,15 @@
     ".agents/skills/factory/*",
     ".claude/skills/factory/*"
   ],
+  "context": {
+    "index_script": "factory/index.sh",
+    "output": "factory/jobs/.repo-context.md"
+  },
+  "retro": {
+    "adr_dir": "docs/adr",
+    "lessons_file": "docs/lessons-learned.md",
+    "write_to_repo": true
+  },
   "ports": { "base": 5100, "step": 10 },
   "prices_usd_per_mtok": {
     "claude-fable-5-1":  { "input": 10.0, "output": 50.0, "cache_write_5m": 12.5, "cache_write_1h": 20.0, "cache_read": 0.25 },

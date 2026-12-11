@@ -20,7 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from factory.lib.decisions import should_grill
+from factory.lib.context import ensure_repo_context
+from factory.lib.decisions import extract_artifact_block, should_grill
 from factory.lib.events import (
     drain_global_requests,
     drain_job_events,
@@ -187,10 +188,11 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
         if stage == "intake":
             path = folder / "intake.md"
             if not path.is_file():
-                atomic_write(
-                    path,
-                    run_stage(job, folder, "intake", path.name, availability, profile, unhealthy),
-                )
+                report_text = run_stage(job, folder, "intake", path.name, availability, profile, unhealthy)
+                atomic_write(path, report_text)
+                inv = extract_artifact_block(report_text, "investigation")
+                if inv:
+                    atomic_write(folder / "investigation.md", inv)
             decision = validate_report("intake", path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
             if decision == "DECISION: ACCEPT":
                 print(factory("route", job_id).stdout.strip(), flush=True)
@@ -200,10 +202,11 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
                     advance(refreshed, "grill")
                     grill_path = folder / "grill.md"
                     if not grill_path.is_file():
-                        atomic_write(
-                            grill_path,
-                            run_stage(load(job_id), folder, "grill", grill_path.name, availability, profile, unhealthy),
-                        )
+                        grill_report = run_stage(load(job_id), folder, "grill", grill_path.name, availability, profile, unhealthy)
+                        atomic_write(grill_path, grill_report)
+                        inv = extract_artifact_block(grill_report, "investigation")
+                        if inv:
+                            atomic_write(folder / "investigation.md", inv)
                     factory("job", "sync", job_id)
                     return
                 advance(refreshed, "spec")
@@ -214,10 +217,11 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
         elif stage == "spec":
             path = folder / "spec.md"
             if not path.is_file():
-                atomic_write(
-                    path,
-                    run_stage(job, folder, "spec-writer", path.name, availability, profile, unhealthy),
-                )
+                spec_report = run_stage(job, folder, "spec-writer", path.name, availability, profile, unhealthy)
+                atomic_write(path, spec_report)
+                plan = extract_artifact_block(spec_report, "plan")
+                if plan:
+                    atomic_write(folder / "plan.md", plan)
             advance(job, "build")
         elif stage == "build":
             build(job, folder, availability, profile, unhealthy)
@@ -288,6 +292,9 @@ def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]
             report = run_stage(cur, _folder, role, output_file, availability, profile, unhealthy, extra_context=extra_context)
             if role == "grill":
                 atomic_write(_folder / "grill.md", report)
+                inv = extract_artifact_block(report, "investigation")
+                if inv:
+                    atomic_write(_folder / "investigation.md", inv)
             return report
 
         def _job_cmd(subcmd: str, *cmd_args: str, stdin: str | None = None):
@@ -302,6 +309,9 @@ def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]
 
 
 def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual: bool = False) -> bool:
+    ctx_status = ensure_repo_context(REPO, JOBS, CONFIG)
+    if ctx_status.get("indexed"):
+        print(f"factory: indexed repo context ({ctx_status['hash'][:7]}) -> {ctx_status['output']}", flush=True)
     availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
     avail_summary = ", ".join(
         f"{name}({len(info['models'])})"

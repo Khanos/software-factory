@@ -63,6 +63,11 @@ Decisions you made where the request was ambiguous, each with a one-line reason.
 The approver escalates to a human when one of these is a product decision.
 ```
 
+Also append a fenced `markdown plan` block containing an ordered, verifiable
+task checklist (`- [ ] ...`) for `<job folder>/plan.md` covering each file,
+change, and verification step needed to implement `spec.md`. The orchestrator
+extracts it to `plan.md` for `builder` and `reviewer-code`.
+
 ## Rules
 
 - `## Summary` comes right after the issue line: 3 to 5 short bullets a human

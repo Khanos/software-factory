@@ -798,7 +798,7 @@ async function renderDelibSide(job, grill) {
     `
   }
 
-  const docNames = ['intake.md', 'grill-decisions.md', 'spec.md']
+  const docNames = ['investigation.md', 'intake.md', 'grill-decisions.md', 'spec.md', 'plan.md', 'adr.md']
   const available = new Set(job.reports || [])
   const pills = docNames.map((name) => `<button class="btn ${selectedDelibDoc === name ? 'primary' : ''}" data-delib-doc="${esc(name)}" ${useApi && !available.has(name) ? 'disabled' : ''}>${esc(name)}</button>`).join('')
   let docHtml = '<p class="q-body">Documento aún no generado.</p>'
@@ -898,7 +898,7 @@ async function listFiles(dir) {
   return out
 }
 
-const ORDER = ['issue.md', 'intake.md', 'grill-decisions.md', 'grill.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md', 'routing.jsonl']
+const ORDER = ['issue.md', 'investigation.md', 'intake.md', 'grill-decisions.md', 'grill.md', 'spec.md', 'plan.md', 'build.md', 'decision.md', 'adr.md', 'retro.md', 'rejection.md', 'routing.jsonl']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {

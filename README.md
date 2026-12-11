@@ -101,16 +101,18 @@ Factories**. You can get a copy through [the ZazenCodes newsletter](https://zaze
     reviewer-ui.md            haiku    only when intake flags `ui`
     approver.md               opus     APPROVE or ESCALATE
 factory/
-  config.json                 concurrency, rounds, labels, multi-provider routing, protected paths, prices
+  config.json                 concurrency, rounds, labels, multi-provider routing, protected paths, context, retro, prices
+  schema.json                 shared JSON Schema for job.json, grill.json, events.jsonl, and requests.jsonl
   checks.sh                   your repo's checks (the installer fills it in)
-  agents/                     provider-agnostic agent prompts (intake, grill, visualizer, explore, spec-writer, builder, reviewers, approver)
-  lib/                        shared Python orchestration, routing, probing, decisions, and event draining
+  index.sh                    hash-gated pre-flight repo context indexer (writes factory/jobs/.repo-context.md)
+  agents/                     provider-agnostic agent prompts (intake, grill, visualizer, explore, spec-writer, builder, reviewers, approver, retro)
+  lib/                        shared Python orchestration, routing, probing, context, decisions, events, and retro
   bin/run                     unified multi-provider orchestrator (`run`, `--watch`, `--dashboard`, `probe`, `feedback`, `reject`)
   bin/dashboard               interactive local Node.js dashboard server (`--open`, `--detach`, `--lan`)
-  bin/job                     the only writer of job.json; refuses illegal moves; merges
+  bin/job                     the only writer of job.json; refuses illegal moves; merges; triggers post-merge retro
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
   bin/route                   risk + surfaces → the job's reviewers and models
-  dashboard.html              the interactive board (Decisions, Visual, and Reports workspace)
+  dashboard.html              2-tab Grill-First UI (Deliberación + Monitorización)
 examples/jobs/                finished jobs from a real run
 INSTALL.md                    instructions for the installing agent
 DESIGN.md                     how it works and why
@@ -132,14 +134,9 @@ Or run the factory in live watch mode with the dashboard attached:
 factory/bin/run run --watch --dashboard
 ```
 
-Each job is a card on the 8-column board (`Intake`, `Grill`, `Spec`, `Build`,
-`Review`, `Approve`, `Needs human`, `Done`) with its issue, PR, routing badge,
-gate/review chips, risk, cost, and time. Click any card to open the job
-workspace with **Decisions** (structured option cards, `Explore`, threads,
-batch Send, `Finish grill` / `Skip to spec`, feedback, approve/merge, reject),
-**Visual** (on-demand sandboxed `visual.html` preview + feedback), and
-**Reports** (every Markdown file and `routing.jsonl` timeline). To preview the
-example jobs, copy `examples/jobs/` to `factory/jobs/` first.
+The UI opens in a 2-tab **Grill-First** layout:
+- **Deliberación (default):** inbox for `grill`, `needs-info`, and `needs-human` jobs, `+ Iniciar Grill` (`POST /api/jobs/start`), direct decision cards with keyboard shortcuts (`j`/`k`, `Enter`, `e`, `d`), sticky Send/Finish bar, and a collapsible right panel for **Visual** (`visual.html` in a sandboxed `srcdoc` iframe) and **Docs** (`investigation.md`, `intake.md`, `grill-decisions.md`, `spec.md`, `plan.md`, `adr.md`).
+- **Monitorización:** the 8-column Kanban board (`Intake`, `Grill`, `Spec`, `Build`, `Review`, `Approve`, `Needs human`, `Done`), `routing.jsonl` timeline, and full Markdown report viewer. To preview the example jobs, copy `examples/jobs/` to `factory/jobs/` first.
 
 Cost is an API-equivalent estimate. The factory reads Claude Code transcripts
 and records Codex token usage per role under each job's `codex-usage/` folder.

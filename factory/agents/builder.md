@@ -22,8 +22,10 @@ or run GitHub CLI commands—the orchestrator handles publishing after you finis
 
 1. `AGENTS.md` (or `CLAUDE.md`) in the worktree: the canonical repo
    instructions. Follow them.
-2. `<job folder>/spec.md`: what to build. The acceptance criteria are your test
-   plan. `issue.md` and `intake.md` are background; the spec is what you build.
+2. `<job folder>/spec.md` and `<job folder>/plan.md` (if present): what to build
+   and the ordered checklist of verifiable tasks. The acceptance criteria and
+   plan checklist are your build and test plan. Also read `<job folder>/investigation.md`
+   if present for constraints and risks; `issue.md` and `intake.md` are background.
 3. When a round's gate failed, `round-<N>/checks.md` and `checks.log` in the
    job folder: the failing output of `factory/checks.sh`.
 4. When reviews asked for changes, every `review-*.md` in the previous round

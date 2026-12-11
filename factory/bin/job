@@ -44,6 +44,9 @@ from factory.lib.decisions import (
     strip_decisions_block,
 )
 from factory.lib.logging import estimate_cost_usd, read_routing_events, summarize_routing
+from factory.lib.orchestrator import FactoryError, execute_stage
+from factory.lib.probe import probe_providers
+from factory.lib.retro import apply_retro_outputs, should_run_retro
 
 FACTORY = REPO / "factory"
 JOBS = FACTORY / "jobs"
@@ -692,6 +695,34 @@ def cmd_merge(job):
     run(["git", "push", "origin", "--delete", job["branch"]], check=False)
     save(advance(sync(job), "merged"))
     print(f"{job['id']}: merged PR #{job['pr']}")
+    run_retro_if_needed(job)
+
+
+def run_retro_if_needed(job):
+    """Best-effort post-merge retro run for jobs with grill decisions, retries, or feedback."""
+    d = job_dir(job["id"])
+    if not should_run_retro(job, d):
+        return None
+    try:
+        availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
+        report, _target = execute_stage(
+            repo=REPO,
+            config=CONFIG,
+            availability=availability,
+            job=job,
+            job_dir=d,
+            role="retro",
+            output_file="retro.md",
+        )
+        res = apply_retro_outputs(REPO, CONFIG, job, d, report)
+        if res["adr_path"]:
+            print(f"{job['id']}: retro ADR -> {res['adr_path']}")
+        if res["added_lessons"]:
+            print(f"{job['id']}: retro added {len(res['added_lessons'])} lesson(s)")
+        return res
+    except (FactoryError, OSError, ValueError) as exc:
+        print(f"{job['id']}: retro skipped ({exc})", file=sys.stderr)
+        return None
 
 
 def finish_grill(job, skipped=False):

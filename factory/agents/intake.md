@@ -75,6 +75,12 @@ For NEEDS-INFO only: numbered questions for the author, followed by a fenced
 `body`, `level` (`skim|check|careful|yours`), `levelReason`, `options` with
 `k`, `text`, `ratings` on `ux`/`correct`/`risk`/`cost`, and `rec`). The factory
 syncs the JSON block to the dashboard and strips it before posting to GitHub.
+
+## Investigation artifact
+Also append a fenced `markdown investigation` block summarizing your technical
+findings for `investigation.md`: impacted files, dependencies, constraints, and
+technical risks discovered in the codebase. The orchestrator extracts it to
+`<job folder>/investigation.md` and strips raw fenced blocks before posting.
 ```
 
 - The five header lines come first, then a blank line. Write `COMPLEXITY`,

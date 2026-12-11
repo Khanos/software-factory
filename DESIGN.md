@@ -43,15 +43,16 @@ unless automatic merging is enabled for the run.
 ## Pipeline
 
 ```
-intake             → ACCEPT (scope possibly changed) | NEEDS-INFO | REJECT, posted as an issue comment
+pre-flight         → factory/index.sh (hash-gated against origin/main -> factory/jobs/.repo-context.md) + probe_providers()
+intake             → ACCEPT (scope possibly changed) | NEEDS-INFO | REJECT + investigation.md
 route (script)     → reviewers + models from risk/surfaces via config.json
-grill (optional)   → interactive pre-spec design grill (high risk/complexity or `factory:grill` label) → grill-decisions.md
+grill (optional)   → interactive pre-spec design grill (high risk/complexity or `factory:grill` label) → grill-decisions.md + investigation.md
 worktree           → factory/<job-id> from origin/main
-spec-writer        → spec.md (reads intake.md + grill-decisions.md)
-builder            → commits; first round pushes + opens draft PR "Closes #<n>"
+spec-writer        → spec.md + plan.md (reads intake.md, grill-decisions.md, investigation.md, .repo-context.md)
+builder            → commits (implements spec.md + plan.md); first round pushes + opens draft PR "Closes #<n>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
-reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers (max rounds)
-approver           → APPROVE: sync origin/main, gate, gh pr merge
+reviewers (routed) → parallel, WAIT FOR ALL (validates spec.md + plan.md); CHANGES → builder → gate → reviewers (max rounds)
+approver           → APPROVE: sync origin/main, gate, gh pr merge → retro (ADR + docs/lessons-learned.md)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
@@ -59,15 +60,11 @@ approver           → APPROVE: sync origin/main, gate, gh pr merge
 `gate`, `review`, `approve`, `merging`, `needs-human`, `merged`, `rejected`.
 The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
 
-### Interactive Dashboard & Two-File Event Loop
+### Interactive 2-Tab Dashboard, Context Indexing & Self-Improvement
 
-`factory/bin/dashboard` (plain Node.js, loopback-only by default, opt-in `--lan` with `?t=` token)
-serves `factory/dashboard.html` and appends browser submissions to per-job `factory/jobs/<job-id>/events.jsonl`
-without ever mutating `job.json`. `factory/bin/run --watch --dashboard` drains pending events
-through `factory/bin/job` (preserving the single-writer invariant) and supports structured decision
-cards (`intake`, `grill`, `approver`), fast `explore`/thread replies, and asynchronous on-demand
-`visual.html` previews rendered inside a sandboxed `srcdoc` iframe with strict CSP. See
-[docs/grill-ui-integration-design.md](docs/grill-ui-integration-design.md) for the full spec.
+- **2-Tab Grill-First Dashboard:** `factory/bin/dashboard` (plain Node.js, loopback-only by default, opt-in `--lan` with `?t=` token) serves `factory/dashboard.html` with **Deliberación** (default: waiting inbox, `+ Iniciar Grill` via `POST /api/jobs/start`, direct decision cards with keyboard shortcuts `j`/`k`/`Enter`/`e`/`d`, sticky Send/Finish bar, and collapsible `Visual`/`Docs` side panel) and **Monitorización** (8-column Kanban board, `routing.jsonl` timeline, and full reports viewer). Browser writes go to per-job `events.jsonl` and global `requests.jsonl`; `factory/bin/run --watch` drains local events every 2s and syncs GitHub every 45s (or on demand via `POST /api/sync`). Shared file contracts are documented in `factory/schema.json`.
+- **Hash-Gated Context Indexing:** `factory/index.sh` runs during pre-flight only when `origin/<base_branch>` (or `HEAD`) differs from `factory/jobs/.context-hash`, generating `factory/jobs/.repo-context.md` which is injected into `intake`, `grill`, and `spec-writer`.
+- **Post-Merge Retro & ADRs:** When `factory/bin/job merge` completes on a job that had `grill-decisions.md`, `round >= 2`, or `feedback-*.md`, the `retro` agent (`fast` tier) generates an `ADR-XXXX-<slug>.md` draft in `docs/adr/` (or `factory/jobs/<job-id>/adr.md` when `retro.write_to_repo` is `false`) and appends deduplicated lessons to `docs/lessons-learned.md`.
 
 ## Decisions
 
