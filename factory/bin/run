@@ -526,13 +526,18 @@ def main() -> int:
             return int(run_queue(args.job, args.auto_merge, args.profile, async_visual=async_visual))
 
     if args.action == "run" and args.watch:
+        heartbeat_path = JOBS / ".watch-heartbeat"
         try:
+            JOBS.mkdir(parents=True, exist_ok=True)
+            heartbeat_path.write_text(str(time.time()), encoding="utf-8")
             _run_once(async_visual=True)
             while True:
+                heartbeat_path.write_text(str(time.time()), encoding="utf-8")
                 if has_pending_requests(JOBS) or has_pending_events(JOBS) or local_active_jobs(args.job):
                     _run_once(async_visual=True)
                 time.sleep(2.0)
         except KeyboardInterrupt:
+            heartbeat_path.unlink(missing_ok=True)
             return 0
 
     if args.action == "run":

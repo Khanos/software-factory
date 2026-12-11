@@ -870,6 +870,8 @@ def finish_grill(job, skipped=False):
     issue_num = job.get("issue") or 0
     decisions_md = render_grill_decisions_md(state, issue_num, job.get("title") or job["id"])
     (d / "grill-decisions.md").write_text(decisions_md, encoding="utf-8")
+    if (d / "visual.html").is_file():
+        (d / "design-visual.html").write_text((d / "visual.html").read_text(encoding="utf-8"), encoding="utf-8")
     design_md = render_design_md(job, d, decisions_md)
     (d / "design.md").write_text(design_md, encoding="utf-8")
     if job.get("issue"):

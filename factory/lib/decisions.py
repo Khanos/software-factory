@@ -293,6 +293,10 @@ def render_design_md(job: dict[str, Any], job_dir: Path, grill_decisions_md: str
         "## Summary",
         f"- Consolidated design document for `{job.get('id', 'job')}` bridging Stage 1 (Grill) to Stage 2 (Spec).",
         f"- Target repositories: {len(target_repos) or 1}.",
+    ]
+    if (job_dir / "design-visual.html").is_file() or (job_dir / "visual.html").is_file():
+        lines.append("- Reconciled visual preview exported to `design-visual.html`.")
+    lines += [
         "",
         "## Target Repositories",
         "",

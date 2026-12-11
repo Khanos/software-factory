@@ -294,7 +294,43 @@ function startServer(opts) {
         superseded: [],
         done: false,
       });
+      const lockPath = path.join(opts.jobsDir, ".watch-heartbeat");
+      let listenerActive = false;
+      try {
+        const stat = fs.statSync(lockPath);
+        listenerActive = Date.now() - stat.mtimeMs < 15000;
+      } catch {
+        listenerActive = false;
+      }
+      grill.listener_active = listenerActive;
       return sendJson(res, 200, grill);
+    }
+
+    if (req.method === "GET" && sub === "drafts") {
+      const drafts = readJsonSafe(path.join(dir, "drafts.json"), {
+        answers: {},
+        freeText: {},
+        threads: {},
+        visualFeedback: "",
+      });
+      return sendJson(res, 200, drafts);
+    }
+
+    if (req.method === "PUT" && sub === "drafts") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      if (!body || typeof body !== "object") {
+        return sendJson(res, 400, { error: "drafts must be a JSON object" });
+      }
+      const draftsPath = path.join(dir, "drafts.json");
+      const tmp = draftsPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + "\n", "utf-8");
+      fs.renameSync(tmp, draftsPath);
+      return sendJson(res, 200, { ok: true });
     }
 
     if (req.method === "GET" && sub === "visual") {

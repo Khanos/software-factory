@@ -372,6 +372,16 @@
     background: color-mix(in srgb, var(--pass) 16%, transparent); color: var(--pass); margin-left: 6px;
   }
   .kbd-hint { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+  .levels-pop {
+    padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--card);
+    font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 12px;
+  }
+  .listener-warn {
+    padding: 8px 14px; border-bottom: 1px solid color-mix(in srgb, var(--changes) 50%, var(--line));
+    background: color-mix(in srgb, var(--changes) 10%, var(--panel));
+    color: var(--changes); font-family: var(--mono); font-size: 11px;
+  }
+  .unstaged-warn { font-family: var(--mono); font-size: 11px; color: var(--changes); margin-left: auto; }
   .side-pane.collapsed .side-content, .side-pane.collapsed .side-tabs { display: none; }
   .side-pane.collapsed .pane-head { flex-direction: column; padding: 10px 6px; }
   .side-content { padding: 12px 14px; max-height: calc(100vh - 180px); overflow-y: auto; }
@@ -422,7 +432,15 @@
         <div class="kbd-hint" id="delib-job-meta">Atajos: j/k navegar · Enter aceptar recomendada · e explorar · d posponer</div>
       </div>
       <div class="links" id="delib-job-links"></div>
+      <button class="btn" id="btn-toggle-levels" title="Explain attention levels">Levels</button>
     </div>
+    <div id="delib-levels-pop" class="levels-pop" style="display:none">
+      <span><strong class="q-lvl careful">Decide carefully</strong> High stakes, close call</span>
+      <span><strong class="q-lvl">Your call</strong> Pure preference (shows My lean)</span>
+      <span><strong class="q-lvl check">Check</strong> High stakes, clear answer</span>
+      <span><strong class="q-lvl skim">Skim</strong> Low stakes</span>
+    </div>
+    <div id="delib-listener-warn" class="listener-warn" style="display:none"></div>
     <div class="center-body" id="delib-cards"></div>
     <div class="action-bar" id="delib-actions" style="display:none"></div>
   </section>
@@ -501,7 +519,83 @@ let focusedCardIdx = 0
 let wsTab = 'reports'
 let currentGrill = null
 let delibGrill = null
+let lastDelibCardsKey = ''
+let confirmFinish = false
+let draftSaveTimer = null
 const stagedAnswers = new Map() // qid -> { kind, option?, options?, text? }
+const draftFreeText = new Map() // qid -> raw unstaged text
+const draftThreads = new Map() // qid -> unsent thread note
+let draftVisualFeedback = ''
+
+const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
+const LEVEL_LABEL = { careful: 'Decide carefully', yours: 'Your call', check: 'Check', skim: 'Skim' }
+
+function sortGrillQuestions(qs) {
+  return [...qs].sort((a, b) => {
+    const ra = Number(a.round || 0), rb = Number(b.round || 0)
+    if (ra !== rb) return ra - rb
+    const la = LEVEL_RANK[a.level] ?? 2, lb = LEVEL_RANK[b.level] ?? 2
+    if (la !== lb) return la - lb
+    return String(a.id || '').localeCompare(String(b.id || ''), undefined, { numeric: true })
+  })
+}
+
+async function loadDrafts(jobId) {
+  stagedAnswers.clear()
+  draftFreeText.clear()
+  draftThreads.clear()
+  draftVisualFeedback = ''
+  confirmFinish = false
+  if (!useApi || !jobId) return
+  try {
+    const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/drafts`), { cache: 'no-store' })
+    if (!res.ok) return
+    const d = await res.json()
+    for (const [k, v] of Object.entries(d.answers || {})) stagedAnswers.set(k, v)
+    for (const [k, v] of Object.entries(d.freeText || {})) draftFreeText.set(k, v)
+    for (const [k, v] of Object.entries(d.threads || {})) draftThreads.set(k, v)
+    draftVisualFeedback = d.visualFeedback || ''
+  } catch {}
+}
+
+function scheduleSaveDrafts(jobId) {
+  if (!useApi || !jobId) return
+  clearTimeout(draftSaveTimer)
+  draftSaveTimer = setTimeout(async () => {
+    try {
+      await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/drafts`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: Object.fromEntries(stagedAnswers),
+          freeText: Object.fromEntries(draftFreeText),
+          threads: Object.fromEntries(draftThreads),
+          visualFeedback: draftVisualFeedback,
+        }),
+      })
+    } catch {}
+  }, 200)
+}
+
+function collectBatchActions() {
+  const actions = []
+  for (const [q, a] of stagedAnswers.entries()) actions.push({ q, type: 'answer', ...a })
+  for (const [q, text] of draftThreads.entries()) {
+    if (text && text.trim()) actions.push({ q, type: 'thread', text: text.trim() })
+  }
+  if (draftVisualFeedback && draftVisualFeedback.trim()) {
+    actions.push({ type: 'visual-feedback', text: draftVisualFeedback.trim() })
+  }
+  return actions
+}
+
+function unstagedFreeIds() {
+  const out = []
+  for (const [q, text] of draftFreeText.entries()) {
+    if (text && text.trim() && stagedAnswers.get(q)?.text !== text.trim()) out.push(q.toUpperCase())
+  }
+  return out
+}
 
 function apiUrl(p) {
   if (!AUTH_TOKEN) return p
@@ -692,85 +786,126 @@ function setSideTab(tab) {
   $('delib-side-docs').style.display = tab === 'docs' ? '' : 'none'
 }
 
-function renderDelibCards(job, grill) {
-  const qs = grill?.questions || []
+function renderDelibCards(job, grill, { force = false } = {}) {
+  const qs = sortGrillQuestions(grill?.questions || [])
   const working = grill?.agent?.status === 'working'
   if (qs.length && focusedCardIdx >= qs.length) focusedCardIdx = qs.length - 1
   if (focusedCardIdx < 0) focusedCardIdx = 0
 
-  const note = grill?.note ? `<p class="q-body">${inline(grill.note)}</p>` : ''
-  const cardsHtml = qs.map((q, idx) => {
-    const staged = stagedAnswers.get(q.id)
-    const curAns = staged || q.answer
-    const picked = new Set(curAns?.options || (curAns?.option ? [curAns.option] : []))
-    const recSet = new Set(q.rec?.options || (q.rec?.option ? [q.rec.option] : []))
-    const freeVal = curAns?.kind === 'text' ? (curAns.text || '') : ''
-    const optsHtml = (q.options || []).map((o) => {
-      const ratings = o.ratings
-        ? `<div class="ratings">${Object.entries(o.ratings).map(([k, v]) => `<span class="rate-${esc(v)}">${esc(k)}:${esc(v)}</span>`).join('')}</div>`
-        : ''
-      const recTag = recSet.has(o.k) ? '<span class="rec-pill">Recomendada</span>' : ''
-      return `<button class="opt-btn ${picked.has(o.k) ? 'picked' : ''} ${recSet.has(o.k) ? 'rec' : ''}" data-pick-q="${esc(q.id)}" data-pick-k="${esc(o.k)}" data-multi="${q.multi ? '1' : '0'}">
-        <strong>${esc(o.k)}.</strong> ${inline(o.text)}${recTag}${ratings}
-      </button>`
-    }).join('')
-    const exploreHtml = q.explore?.rows?.length
-      ? `<table class="explore-tbl"><tr><th>Opción</th><th>Pros</th><th>Contras</th></tr>${q.explore.rows.map((r) => `<tr><td>${esc(r.option)}</td><td>${esc((r.pros || []).join('; '))}</td><td>${esc((r.cons || []).join('; '))}</td></tr>`).join('')}</table>`
-      : ''
-    const threadHtml = (q.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
-    return `<div class="q-card ${idx === focusedCardIdx ? 'focused' : ''}" data-card-idx="${idx}" data-qid="${esc(q.id)}">
-      <div class="q-head">
-        <span class="q-id">${esc(q.id)} · ${esc(q.status || 'open')}</span>
-        ${q.level ? `<span class="q-lvl ${esc(q.level)}">${esc(q.level)}</span>` : ''}
-      </div>
-      <div class="q-title">${esc(q.title)}</div>
-      ${q.body ? `<p class="q-body">${inline(q.body)}</p>` : ''}
-      <div class="q-opts">${optsHtml}</div>
-      <div class="t-row" style="margin-bottom:8px">
-        <input class="t-in" data-free-q="${esc(q.id)}" value="${esc(freeVal)}" placeholder="Respuesta libre para ${esc(q.id)}…">
-      </div>
-      ${q.rec?.why ? `<div class="rec-box"><strong>Recomendación:</strong> ${inline(q.rec.why)}</div>` : ''}
-      ${exploreHtml}
-      <div class="q-tools">
-        <button class="btn" data-act-explore="${esc(q.id)}" ${working ? 'disabled' : ''}>Explorar más opciones</button>
-        <button class="btn" data-act-defer="${esc(q.id)}" ${working ? 'disabled' : ''}>Posponer</button>
-        ${(q.status === 'answered' || q.status === 'deferred') ? `<button class="btn" data-act-reopen="${esc(q.id)}" ${working ? 'disabled' : ''}>Reabrir</button>` : ''}
-      </div>
-      <div class="thread-box">
-        ${threadHtml}
-        <div class="t-row">
-          <input class="t-in" id="delib-thread-in-${esc(q.id)}" placeholder="Pregunta en el hilo de ${esc(q.id)}…">
-          <button class="btn" data-act-thread="${esc(q.id)}" data-thread-prefix="delib-thread-in-" ${working ? 'disabled' : ''}>Preguntar</button>
-        </div>
-      </div>
-    </div>`
-  }).join('') || '<p class="q-body">Sin tarjetas de decisión pendientes para este job todavía.</p>'
+  const warnEl = $('delib-listener-warn')
+  if (useApi && grill && grill.listener_active === false) {
+    warnEl.style.display = ''
+    warnEl.textContent = 'Listener inactive — browser submissions are queued until you run: factory/bin/run run --watch'
+  } else {
+    warnEl.style.display = 'none'
+  }
 
-  $('delib-cards').innerHTML = `${note}${working ? '<p class="q-body">El agente está trabajando…</p>' : ''}${cardsHtml}`
+  const workingSec = working && grill?.agent?.since
+    ? Math.max(0, Math.floor((Date.now() - new Date(grill.agent.since).getTime()) / 1000))
+    : 0
+  const key = JSON.stringify({
+    id: job.id,
+    stage: job.stage,
+    handled: grill?.agent?.handled,
+    status: grill?.agent?.status,
+    note: grill?.note,
+    qs: qs.map((q) => [q.id, q.status, q.answer, q.thread?.length, q.explore?.at, q.updated]),
+    staged: [...stagedAnswers.entries()],
+    focusedCardIdx,
+    confirmFinish,
+  })
+  if (force || key !== lastDelibCardsKey) {
+    lastDelibCardsKey = key
+    const note = grill?.note ? `<p class="q-body">${inline(grill.note)}</p>` : ''
+    const cardsHtml = qs.map((q, idx) => {
+      const staged = stagedAnswers.get(q.id)
+      const curAns = staged || q.answer
+      const picked = new Set(curAns?.options || (curAns?.option ? [curAns.option] : []))
+      const recSet = new Set(q.rec?.options || (q.rec?.option ? [q.rec.option] : []))
+      const freeVal = draftFreeText.has(q.id) ? draftFreeText.get(q.id) : (curAns?.kind === 'text' ? (curAns.text || '') : '')
+      const threadDraft = draftThreads.get(q.id) || ''
+      const isYours = q.level === 'yours'
+      const lvlLabel = LEVEL_LABEL[q.level] || q.level || ''
+      const optsHtml = (q.options || []).map((o) => {
+        const ratings = (!isYours && o.ratings)
+          ? `<div class="ratings">${Object.entries(o.ratings).filter(([, v]) => v && v !== 'na').map(([k, v]) => `<span class="rate-${esc(v)}">${esc(k)}:${esc(v)}</span>`).join('')}</div>`
+          : ''
+        const recTag = recSet.has(o.k) ? `<span class="rec-pill">${isYours ? 'My lean' : 'Recommended'}</span>` : ''
+        return `<button class="opt-btn ${picked.has(o.k) ? 'picked' : ''} ${recSet.has(o.k) ? 'rec' : ''}" data-pick-q="${esc(q.id)}" data-pick-k="${esc(o.k)}" data-multi="${q.multi ? '1' : '0'}">
+          <strong>${esc(o.k)}.</strong> ${inline(o.text)}${recTag}${ratings}
+        </button>`
+      }).join('')
+      const exploreHtml = q.explore?.rows?.length
+        ? `<table class="explore-tbl"><tr><th>Option</th><th>Pros</th><th>Cons</th></tr>${q.explore.rows.map((r) => `<tr><td>${esc(r.option)}</td><td>${esc((r.pros || []).join('; '))}</td><td>${esc((r.cons || []).join('; '))}</td></tr>`).join('')}</table>`
+        : ''
+      const threadHtml = (q.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
+      return `<div class="q-card ${idx === focusedCardIdx ? 'focused' : ''}" data-card-idx="${idx}" data-qid="${esc(q.id)}">
+        <div class="q-head">
+          <span class="q-id">${esc(q.id)} · ${esc(q.status || 'open')}</span>
+          ${q.multi ? '<span class="q-lvl">Pick one or more</span>' : ''}
+          ${lvlLabel ? `<span class="q-lvl ${esc(q.level)}" title="${esc(q.levelReason || '')}">${esc(lvlLabel)}</span>` : ''}
+          ${q.levelReason ? `<span class="kbd-hint">${esc(q.levelReason)}</span>` : ''}
+        </div>
+        <div class="q-title">${esc(q.title)}</div>
+        ${q.body ? `<p class="q-body">${inline(q.body)}</p>` : ''}
+        <div class="q-opts">${optsHtml}</div>
+        <div class="t-row" style="margin-bottom:8px">
+          <input class="t-in" data-free-q="${esc(q.id)}" value="${esc(freeVal)}" placeholder="Free-text answer for ${esc(q.id)} (⌘↩ or Stage text)…">
+          <button class="btn" data-stage-free="${esc(q.id)}">Stage text</button>
+        </div>
+        ${q.rec?.why ? `<div class="rec-box"><strong>${isYours ? 'My lean' : 'Recommendation'}:</strong> ${inline(q.rec.why)}</div>` : ''}
+        ${exploreHtml}
+        <div class="q-tools">
+          <button class="btn" data-act-explore="${esc(q.id)}" ${working ? 'disabled' : ''}>Explore deeper</button>
+          <button class="btn" data-act-defer="${esc(q.id)}" ${working ? 'disabled' : ''}>Defer</button>
+          ${(q.status === 'answered' || q.status === 'deferred') ? `<button class="btn" data-act-reopen="${esc(q.id)}" ${working ? 'disabled' : ''}>Reopen</button>` : ''}
+        </div>
+        <div class="thread-box">
+          ${threadHtml}
+          <div class="t-row">
+            <input class="t-in" data-thread-draft="${esc(q.id)}" id="delib-thread-in-${esc(q.id)}" value="${esc(threadDraft)}" placeholder="Discuss ${esc(q.id)} (carried on Send or click Ask)…">
+            <button class="btn" data-act-thread="${esc(q.id)}" data-thread-prefix="delib-thread-in-" ${working ? 'disabled' : ''}>Ask</button>
+          </div>
+        </div>
+      </div>`
+    }).join('') || '<p class="q-body">Sin tarjetas de decisión pendientes para este job todavía.</p>'
+
+    $('delib-cards').innerHTML = `${note}${working ? `<p class="q-body">Working · ${workingSec}s…</p>` : ''}${cardsHtml}`
+  }
 
   const actionsBar = $('delib-actions')
   if (!useApi) {
     actionsBar.style.display = 'none'
     return
   }
+  const batchCount = collectBatchActions().length
+  const unstaged = unstagedFreeIds()
+  const unstagedHtml = unstaged.length ? `<span class="unstaged-warn">Unstaged text: ${esc(unstaged.join(', '))}</span>` : ''
   actionsBar.style.display = 'flex'
   if (job.stage === 'grill') {
+    const finishUi = confirmFinish
+      ? `<button class="btn primary" data-act-finish-confirm ${working ? 'disabled' : ''}>Confirm Finish → Spec</button>
+         <button class="btn" data-act-finish-cancel>Cancel</button>`
+      : `<button class="btn" data-act-finish ${working ? 'disabled' : ''}>Finalizar Grill → Spec</button>`
     actionsBar.innerHTML = `
-      <button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>
-      <button class="btn" data-act-finish ${working ? 'disabled' : ''}>Finalizar Grill → Spec</button>
+      <button class="btn primary" data-act-send ${working || !batchCount ? 'disabled' : ''}>Send ${batchCount} to Agent (⌘↩)</button>
+      ${finishUi}
       <button class="btn" data-act-skip ${working ? 'disabled' : ''}>Saltar a Spec</button>
-      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>
+      ${unstagedHtml}`
   } else if (job.stage === 'needs-human') {
     actionsBar.innerHTML = `
-      ${stagedAnswers.size ? `<button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>` : ''}
+      ${batchCount ? `<button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Send ${batchCount} to Agent (⌘↩)</button>` : ''}
       <input class="t-in" id="delib-feedback-in" placeholder="Feedback para otra ronda de build…">
       <button class="btn primary" data-act-feedback data-feedback-id="delib-feedback-in" ${working ? 'disabled' : ''}>Enviar feedback</button>
-      <button class="btn" data-act-approve ${working ? 'disabled' : ''}>Aprobar y mergear</button>
-      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+      <button class="btn" data-act-approve ${working ? 'disabled' : ''}>Aprobar y abrir PR</button>
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>
+      ${unstagedHtml}`
   } else if (job.stage === 'needs-info') {
     actionsBar.innerHTML = `
-      <button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>
-      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+      <button class="btn primary" data-act-send ${working || !batchCount ? 'disabled' : ''}>Send ${batchCount} to Agent (⌘↩)</button>
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>
+      ${unstagedHtml}`
   } else {
     actionsBar.style.display = 'none'
   }
@@ -829,8 +964,9 @@ async function refreshDeliberation() {
   const inboxJobs = jobs.filter((j) => DELIB_STAGES.has(j.stage))
   if (!selectedDelibJobId || !inboxJobs.some((j) => j.id === selectedDelibJobId)) {
     selectedDelibJobId = inboxJobs[0]?.id || null
-    stagedAnswers.clear()
     focusedCardIdx = 0
+    lastDelibCardsKey = ''
+    await loadDrafts(selectedDelibJobId)
   }
   $('delib-inbox').innerHTML = inboxJobs.map((j) => `
     <button class="inbox-item ${j.id === selectedDelibJobId ? 'on' : ''}" data-delib-job="${esc(j.id)}">
@@ -1170,18 +1306,63 @@ function activeActionJobId() {
 }
 
 document.addEventListener('input', (e) => {
+  const targetJobId = activeActionJobId()
   const freeEl = e.target.closest('[data-free-q]')
-  if (!freeEl) return
-  const qid = freeEl.dataset.freeQ
-  const text = freeEl.value.trim()
-  if (text) stagedAnswers.set(qid, { kind: 'text', text })
-  else stagedAnswers.delete(qid)
-  const sendBtn = document.querySelector('#delib-actions [data-act-send]')
-  if (sendBtn) sendBtn.textContent = `Enviar respuestas (${stagedAnswers.size})`
+  if (freeEl) {
+    draftFreeText.set(freeEl.dataset.freeQ, freeEl.value)
+    scheduleSaveDrafts(targetJobId)
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: false })
+    return
+  }
+  const threadEl = e.target.closest('[data-thread-draft]')
+  if (threadEl) {
+    draftThreads.set(threadEl.dataset.threadDraft, threadEl.value)
+    scheduleSaveDrafts(targetJobId)
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: false })
+    return
+  }
+  if (e.target.id === 'delib-vis-feedback-in') {
+    draftVisualFeedback = e.target.value
+    scheduleSaveDrafts(targetJobId)
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: false })
+  }
 })
+
+async function shipBatchSend(targetJobId, extraActions = []) {
+  const actions = [...collectBatchActions(), ...extraActions]
+  if (!actions.length) return
+  await postEvents(targetJobId, actions)
+  stagedAnswers.clear()
+  draftFreeText.clear()
+  draftThreads.clear()
+  draftVisualFeedback = ''
+  confirmFinish = false
+  lastDelibCardsKey = ''
+  scheduleSaveDrafts(targetJobId)
+  return poll()
+}
 
 document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) return
+  if (e.target.closest('#btn-toggle-levels')) {
+    const p = $('delib-levels-pop')
+    p.style.display = p.style.display === 'none' ? 'flex' : 'none'
+    return
+  }
+  const stageFreeEl = e.target.closest('[data-stage-free]')
+  if (stageFreeEl) {
+    const qid = stageFreeEl.dataset.stageFree
+    const text = (draftFreeText.get(qid) || '').trim()
+    if (text) stagedAnswers.set(qid, { kind: 'text', text })
+    else stagedAnswers.delete(qid)
+    scheduleSaveDrafts(activeActionJobId())
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: true })
+    return
+  }
   const mainTabEl = e.target.closest('[data-main-tab]')
   if (mainTabEl) return setMainTab(mainTabEl.dataset.mainTab)
   const sideTabEl = e.target.closest('[data-side-tab]')
@@ -1228,9 +1409,10 @@ document.addEventListener('click', async (e) => {
   const delibJobEl = e.target.closest('[data-delib-job]')
   if (delibJobEl) {
     selectedDelibJobId = delibJobEl.dataset.delibJob
-    stagedAnswers.clear()
     focusedCardIdx = 0
+    lastDelibCardsKey = ''
     lastDelibVisualKey = ''
+    await loadDrafts(selectedDelibJobId)
     return refreshDeliberation()
   }
   const delibDocEl = e.target.closest('[data-delib-doc]')
@@ -1259,18 +1441,15 @@ document.addEventListener('click', async (e) => {
       const job = jobs.find((j) => j.id === openJobId)
       if (job) renderDecisionsPane(job, currentGrill)
     } else if (selectedDelibJobId) {
+      scheduleSaveDrafts(selectedDelibJobId)
       const job = jobs.find((j) => j.id === selectedDelibJobId)
-      if (job) renderDelibCards(job, delibGrill)
+      if (job) renderDelibCards(job, delibGrill, { force: true })
     }
     return
   }
   const targetJobId = activeActionJobId()
   if (targetJobId && e.target.closest('[data-act-send]')) {
-    const actions = [...stagedAnswers.entries()].map(([q, a]) => ({ q, type: 'answer', ...a }))
-    if (!actions.length) return
-    stagedAnswers.clear()
-    await postEvents(targetJobId, actions)
-    return poll()
+    return shipBatchSend(targetJobId)
   }
   const expEl = e.target.closest('[data-act-explore]')
   if (targetJobId && expEl) { await postEvents(targetJobId, [{ q: expEl.dataset.actExplore, type: 'explore' }]); return poll() }
@@ -1289,7 +1468,21 @@ document.addEventListener('click', async (e) => {
     await postEvents(targetJobId, [{ q: qid, type: 'thread', text }])
     return poll()
   }
-  if (targetJobId && e.target.closest('[data-act-finish]')) { await postEvents(targetJobId, [{ type: 'finish' }]); return poll() }
+  if (targetJobId && e.target.closest('[data-act-finish]')) {
+    confirmFinish = true
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: true })
+    return
+  }
+  if (e.target.closest('[data-act-finish-cancel]')) {
+    confirmFinish = false
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (job) renderDelibCards(job, delibGrill, { force: true })
+    return
+  }
+  if (targetJobId && e.target.closest('[data-act-finish-confirm]')) {
+    return shipBatchSend(targetJobId, [{ type: 'finish' }])
+  }
   if (targetJobId && e.target.closest('[data-act-skip]')) { await postEvents(targetJobId, [{ type: 'skip' }]); return poll() }
   if (targetJobId && e.target.closest('[data-act-approve]')) { await postEvents(targetJobId, [{ type: 'approve' }]); return poll() }
   const fbEl = e.target.closest('[data-act-feedback]')
@@ -1330,6 +1523,24 @@ document.addEventListener('click', async (e) => {
 })
 document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape') return closeDrawer()
+  const targetJobId = activeActionJobId()
+  // Cmd/Ctrl + Enter: stage free text if inside free-text box, otherwise ship batch Send
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && targetJobId) {
+    const freeEl = e.target?.closest?.('[data-free-q]')
+    if (freeEl) {
+      e.preventDefault()
+      const qid = freeEl.dataset.freeQ
+      const text = freeEl.value.trim()
+      if (text) stagedAnswers.set(qid, { kind: 'text', text })
+      else stagedAnswers.delete(qid)
+      scheduleSaveDrafts(targetJobId)
+      const job = jobs.find((j) => j.id === selectedDelibJobId)
+      if (job) renderDelibCards(job, delibGrill, { force: true })
+      return
+    }
+    e.preventDefault()
+    return shipBatchSend(targetJobId)
+  }
   const tag = e.target?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
   const cardEl = e.target.closest?.('[data-job]')

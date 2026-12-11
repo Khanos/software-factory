@@ -203,6 +203,42 @@ class TestDashboardServerAndContract(unittest.TestCase):
                 if proc.stderr:
                     proc.stderr.close()
 
+    def test_drafts_persistence_and_listener_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_dir = Path(tmp) / "jobs"
+            job_dir = jobs_dir / "001-drafts"
+            job_dir.mkdir(parents=True)
+            (job_dir / "job.json").write_text(
+                json.dumps({"id": "001-drafts", "title": "Drafts", "stage": "grill", "round": 0}),
+                encoding="utf-8",
+            )
+            proc, ready = self._start_server(jobs_dir)
+            try:
+                base = ready["url"].rstrip("/")
+                # Without heartbeat file, listener_active is False
+                _, _, g1 = self._http_json(f"{base}/api/jobs/001-drafts/grill")
+                self.assertFalse(g1["listener_active"])
+
+                # With fresh heartbeat file, listener_active is True
+                (jobs_dir / ".watch-heartbeat").write_text("1", encoding="utf-8")
+                _, _, g2 = self._http_json(f"{base}/api/jobs/001-drafts/grill")
+                self.assertTrue(g2["listener_active"])
+
+                # PUT /api/jobs/001-drafts/drafts persists across GET reloads
+                payload = {"answers": {"q1": {"kind": "option", "option": "A"}}, "freeText": {"q2": "custom"}, "threads": {"q1": "why?"}, "visualFeedback": "wider"}
+                status, _, res = self._http_json(f"{base}/api/jobs/001-drafts/drafts", method="PUT", body=payload)
+                self.assertEqual(status, 200)
+                self.assertTrue(res["ok"])
+                _, _, loaded = self._http_json(f"{base}/api/jobs/001-drafts/drafts")
+                self.assertEqual(loaded, payload)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

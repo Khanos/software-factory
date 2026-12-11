@@ -123,14 +123,17 @@ class TestOnDemandAndMultiRepo(unittest.TestCase):
                 self.assertTrue((jdir / "task.md").is_file())
                 self.assertEqual(Path(job["worktree"]), job_worktree_path(jdir, "api"))
 
-                # Stage 1 finish -> writes grill-decisions.md AND consolidated design.md
+                # Stage 1 finish -> writes grill-decisions.md, design-visual.html, AND consolidated design.md
                 (jdir / "investigation.md").write_text("# Investigation\n- Touches api/auth.py and web/login.ts\n", encoding="utf-8")
+                (jdir / "visual.html").write_text("<!doctype html><html><body>Proto</body></html>\n", encoding="utf-8")
                 job["stage"] = "grill"
                 job["agents"] = {"code": "fast"}
                 job_mod._ensure_worktree = lambda j: None
                 updated = job_mod.finish_grill(job, skipped=False)
                 self.assertEqual(updated["stage"], "spec")
+                self.assertTrue((jdir / "design-visual.html").is_file())
                 design_md = (jdir / "design.md").read_text(encoding="utf-8")
+                self.assertIn("design-visual.html", design_md)
                 self.assertIn("## Target Repositories", design_md)
                 self.assertIn("## Investigation", design_md)
                 self.assertIn("api/auth.py", design_md)
