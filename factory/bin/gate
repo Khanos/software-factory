@@ -19,8 +19,15 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+FACTORY_HOME = Path(__file__).resolve().parents[2]
+if str(FACTORY_HOME) not in sys.path:
+    sys.path.insert(0, str(FACTORY_HOME))
+
+from factory.lib.paths import job_worktree_path, resolve_factory_home, resolve_jobs_dir, resolve_repo_script
+
+REPO = resolve_factory_home()
 FACTORY = REPO / "factory"
+JOBS = resolve_jobs_dir(factory_home=REPO)
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 CHECKS = FACTORY / "checks.sh"
 TAIL = 80
@@ -52,21 +59,32 @@ def protected_changes(worktree):
     return hits
 
 
-def run_checks(worktree):
+def run_checks(worktree, checks_script=None):
     start = time.monotonic()
-    res = subprocess.run(["bash", str(CHECKS)], cwd=worktree, capture_output=True, text=True)
+    script = checks_script or CHECKS
+    res = subprocess.run(["bash", str(script)], cwd=worktree, capture_output=True, text=True)
     return res.returncode, res.stdout + res.stderr, int(time.monotonic() - start)
 
 
-def gate(job_id, merge):
-    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
-    worktree = job["worktree"]
+def gate(job_id, merge, repo_name=None):
+    job_dir = JOBS / job_id
+    job = json.loads((job_dir / "job.json").read_text())
+    target_repos = job.get("target_repos") or []
+    repo_info = None
+    if repo_name and target_repos:
+        repo_info = next((r for r in target_repos if r["name"] == repo_name), None)
+    elif target_repos:
+        repo_info = target_repos[0]
+    worktree = str(job_worktree_path(job_dir, repo_info["name"])) if repo_info else job["worktree"]
+    if not Path(worktree).exists():
+        worktree = job["worktree"]
+    checks_script = resolve_repo_script(Path(repo_info["path"]), "checks.sh", factory_home=REPO) if repo_info else CHECKS
     if job["round"] < 1:
         die(f"{job_id} hasn't started a build round")
-    round_dir = FACTORY / "jobs" / job_id / f"round-{job['round']}"
+    round_dir = job_dir / f"round-{job['round']}"
     commit = git(worktree, "rev-parse", "HEAD").strip()
     protected = protected_changes(worktree)
-    code, log, seconds = run_checks(worktree)
+    code, log, seconds = run_checks(worktree, checks_script=checks_script)
     verdict = "PASS" if code == 0 and not protected else "FAIL"
     name = "merge-checks" if merge else "checks"
     (round_dir / f"{name}.log").write_text(log)
@@ -111,6 +129,8 @@ def main(argv):
         hook()
     elif len(argv) == 1 and not argv[0].startswith("-"):
         gate(argv[0], merge=False)
+    elif len(argv) == 3 and argv[1] == "--repo":
+        gate(argv[0], merge=False, repo_name=argv[2])
     elif len(argv) == 2 and argv[1] == "--merge":
         gate(argv[0], merge=True)
     else:

@@ -8,9 +8,16 @@ const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
 
-const REPO = path.resolve(__dirname, "..", "..");
-const DEFAULT_JOBS_DIR = path.join(REPO, "factory", "jobs");
-const DASHBOARD_HTML = path.join(REPO, "factory", "dashboard.html");
+const FACTORY_HOME = process.env.FACTORY_HOME
+  ? path.resolve(process.env.FACTORY_HOME)
+  : path.resolve(__dirname, "..", "..");
+const REPO = FACTORY_HOME;
+const DEFAULT_JOBS_DIR = process.env.FACTORY_JOBS_DIR
+  ? path.resolve(process.env.FACTORY_JOBS_DIR)
+  : fs.existsSync(path.join(process.cwd(), "factory", "config.json"))
+    ? path.join(process.cwd(), "factory", "jobs")
+    : path.join(FACTORY_HOME, "jobs");
+const DASHBOARD_HTML = path.join(FACTORY_HOME, "factory", "dashboard.html");
 const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const MAX_BODY_BYTES = 256 * 1024;
 const VISUAL_CSP =

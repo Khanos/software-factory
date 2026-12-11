@@ -1,26 +1,36 @@
 ---
 name: factory
-description: Run or inspect the multi-provider Software Factory. Use for explicit requests to run factory jobs, drain its queue, probe providers, or resume a job after feedback.
+description: Run or inspect the on-demand multi-provider Software Factory (local or global, single- or multi-repo). Use to start a new Grill-First task from text, ticket, or file, watch dashboard events, probe providers, or manage jobs.
 ---
 
-# Software Factory
+# Software Factory (On-Demand, Local or Global)
 
-Run from the target project's Git root. Use `factory/bin/run` (the unified
-multi-provider orchestrator) and report its outcome. The factory can push
-branches, post comments, and open PRs.
+Works both inside a repo with `./factory/` and globally via `FACTORY_HOME`
+(installed via `factory/bin/install-global` into `~/.agents/skills/factory` and
+`~/.claude/skills/factory`).
 
-- Run a requested issue: `factory/bin/run run <issue>` (optional `--profile fast|balanced|quality`).
-- Drain the queue: `factory/bin/run run` (add `--watch --dashboard` for live browser interaction via `factory/bin/dashboard`).
-- Launch the interactive dashboard standalone: `factory/bin/dashboard --open` (optional `--detach`, `--lan`).
-- Probe runtime provider/model availability: `factory/bin/run probe`.
-- Inspect local jobs, providers, and cost: `factory/bin/job summary [<issue>]`.
-- Finish or skip a parked `grill` job: `factory/bin/job finish-grill <issue> [--skip]`.
-- Pass user feedback on an escalated job: pipe verbatim to
-  `factory/bin/run feedback <issue>`, then run that issue when requested.
-- Reject a waiting job (`needs-info`, `grill`, or `needs-human`): pipe the user's reason verbatim to
-  `factory/bin/run reject <issue>`.
+Resolve the runner binary as:
+- `./factory/bin/run` when inside a repo that contains `factory/bin/run`, or
+- `"${FACTORY_HOME:-$HOME/workspace/software-factory}/factory/bin/run"` when invoked globally.
 
-The factory defaults to handing approved PRs to a human. Pass `--auto-merge` on
-`run` only when the user explicitly requests automatic merges for that run. Use
-`factory/bin/` scripts for all state changes and inspect `routing.jsonl` or job
-reports for details.
+## Strict 3-Stage Flow
+
+`Input (text/ticket/doc) -> 1. Grill -> design.md -> 2. Spec -> 3. Factory Loops -> PR(s)`
+
+## Commands
+
+- **Start a new on-demand task** (creates `task.md`, runs pre-flight + `intake` → `grill`, starts dashboard on port 5190, and opens `http://localhost:5190/?job=<id>&tab=deliberation`):
+  - From inline text: `<run> start --title "<title>" --text "<task>" [--repo <path> ...]`
+  - From a file/doc: `<run> start --title "<title>" --file <path> [--repo <path> ...]`
+  - From stdin: `cat ticket.md | <run> start --title "<title>" --stdin [--repo <path> ...]`
+- **Watch dashboard events & advance local jobs:** `<run> run --watch --dashboard`
+- **Run active local jobs once:** `<run> run [<job-id>] [--profile fast|balanced|quality]`
+- **Launch dashboard standalone:** `<FACTORY_HOME>/factory/bin/dashboard --open` (optional `--detach`, `--lan`)
+- **Probe providers/models:** `<run> probe`
+- **Inspect jobs, PRs, and cost:** `<FACTORY_HOME>/factory/bin/job summary [<job-id>]`
+- **Finish or skip a parked grill (writes `design.md`):** `<FACTORY_HOME>/factory/bin/job finish-grill <job-id> [--skip]`
+- **Pass feedback or reject a waiting job:** pipe verbatim to `<run> feedback <job-id>` or `<run> reject <job-id>`.
+
+The factory ends by pushing `factory/<job-id>` and opening ready-for-review PR(s)
+via `gh pr create` (with cross-links in multi-repo jobs). It never auto-merges
+to `main`.

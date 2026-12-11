@@ -1,12 +1,30 @@
-# Software Factory for Claude Code and Codex (v2)
+# Software Factory (On-Demand, Multi-Provider, Multi-Repo)
 
-Based on [ZazenCodes’ Software Factory v2](https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2), with Codex runner and installation support added in December 2026.
+Based on [ZazenCodes’ Software Factory v2](https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2), refactored for **on-demand execution** (no GitHub Issues polling), **global or local** usage, **single- or multi-repo** workspaces, and an interactive **Grill-First** dashboard.
 
-Software Factory turns labeled GitHub issues into pull requests. It scopes
-the issue, writes a spec, builds in an isolated Git worktree, runs your
-project's checks, and reviews the change before handing it off or merging it.
+Software Factory turns any task (inline text, ticket, or Markdown doc) into one or more ready-for-review Pull Requests following a strict 3-stage pipeline:
+
+```text
+Input (text / ticket / doc)
+  → 1. Grill (interactive deliberation) → design.md
+  → 2. Spec (spec.md + plan.md, per-repo when multi-repo)
+  → 3. Factory Loops (builder → gate → reviewers → approver) → PR(s)
+```
 
 ## Install
+
+### Option A: Global install (recommended — zero files added to target repos)
+
+Clone this repo once and link the portable skill globally into `~/.agents/skills/factory` and `~/.claude/skills/factory`:
+
+```bash
+git clone https://github.com/Khanos/software-factory ~/workspace/software-factory
+~/workspace/software-factory/factory/bin/install-global
+```
+
+You can now invoke `/factory` or run `~/workspace/software-factory/factory/bin/run start ...` from **any** single-repo directory or multi-repo parent workspace. Worktrees are created isolated under `$JOBS_DIR/<job-id>/worktrees/<repo-name>` so target repositories stay clean, and each repo can optionally provide its own `<repo>/.factory/checks.sh` or `<repo>/.factory/index.sh`.
+
+### Option B: Local install inside a repository
 
 Open your coding agent (Claude Code, Codex, Antigravity, etc.) in the target GitHub project and paste:
 
@@ -27,58 +45,48 @@ Install and configure `software-factory` from https://github.com/Khanos/software
    - Replace the placeholder in `factory/checks.sh` with the project's real lint, typecheck, test, and build commands using `set -euo pipefail`. Keep it non-interactive and read-only (no `--fix` or `--update-snapshots`), and install dependencies if a fresh Git worktree needs them.
    - Run `./factory/checks.sh` to verify it passes on the current repo state (if it fails, report the exact reason without modifying project code).
 
-4. Configure `factory/config.json` and GitHub labels
+4. Configure `factory/config.json`
    - Detect the repository's default branch (`git symbolic-ref refs/remotes/origin/HEAD` or current branch) and update `base_branch` in `factory/config.json`.
-   - If the repo has a GitHub remote and `gh auth status` is authenticated, detect an allowed `merge_method` (`merge`, `squash`, or `rebase`) for `factory/config.json`, and create (if missing) the labels `factory`, `factory:grill`, `factory:needs-info`, and `factory:needs-human` with `gh label create`.
 
 5. Final verification
    - Run `./factory/bin/run probe --no-cache` to verify available AI providers and models.
    - Give me a short summary of: files created/modified, commands configured in `factory/checks.sh`, detected providers, and any remaining manual steps. Do not commit yet.
 ```
 
-You need a Git repository with a GitHub `origin`, Python 3.10+, Node.js (for `factory/bin/dashboard`), and an authenticated GitHub CLI (`gh`) with permission to push branches, manage labels, and open PRs. Sign in to at least one supported provider CLI (`claude`, `codex`, or `gemini`). See [INSTALL.md](INSTALL.md) for additional setup details.
-
-Commit the factory files and push them to your project's base branch. Create
-the factory labels from the install guide, then add `factory` to one small
-issue. Job worktrees start from the remote base branch, so the install needs
-to be there before the first run.
+**Requirements:** Git, Python 3.10+, Node.js (for `factory/bin/dashboard`), an authenticated GitHub CLI (`gh`) for opening PRs, and at least one supported provider CLI (`claude`, `codex`, or `gemini`).
 
 ## Run the factory
 
-| Action | Codex | Claude Code |
-| --- | --- | --- |
-| Run or resume issue 12 | `$factory run 12` | `/factory run 12` |
-| Drain the labeled queue | `$factory run` | `/factory run` |
-
-You can also run Codex from a terminal in the project root:
+Start a new on-demand job from inline text, a file, or stdin — it runs pre-flight indexing + `intake` → `grill`, starts the local dashboard on port `5190` if needed, and automatically opens `http://localhost:5190/?job=<job-id>&tab=deliberation`:
 
 ```bash
-factory/bin/codex-run run 12
-factory/bin/job summary
+# Single repo (uses current Git repo automatically)
+factory/bin/run start --title "Add dark mode" --text "Add a persisted theme toggle to settings"
+
+# Multi-repo (explicit --repo flags, or run from a parent workspace containing multiple Git repos)
+factory/bin/run start --title "Sync auth" --file ticket.md --repo ./api --repo ./web
+
+# From stdin
+cat spec-draft.md | factory/bin/run start --title "Billing refactor" --stdin
+
+# Watch dashboard events and execute Stages 2 & 3 through ready-for-review PR(s)
+factory/bin/run run --watch --dashboard
 ```
 
-Codex hands approved PRs to a human by default. To allow automatic merging
-for a specific run, pass `--auto-merge` to `codex-run run`. For an escalated
-job, pipe your feedback to `factory/bin/codex-run feedback <issue>` and run the
-issue again. In Claude Code, use `/factory` to ask about a job or give feedback.
+Other useful commands:
 
-## The loop
-
-```text
-Labeled GitHub issue
-  → intake → spec → build and open a draft PR
-  → project checks → reviewers → merge or human handoff
+```bash
+factory/bin/run probe                          # Check available AI providers and models
+factory/bin/job summary                        # Inspect local jobs, PRs, providers, and cost
+factory/bin/job finish-grill <job-id> [--skip] # Finalize grill → design.md → spec
+factory/bin/dashboard --open                   # Open the 2-tab dashboard standalone
 ```
 
-Intake can reject an issue or ask the author for more information. Failed
-checks or requested changes send the job back to the builder, up to the
-configured round limit. The factory refreshes the branch and runs the checks
-again before an automatic merge.
+## The 3-stage loop
 
-Both runtimes share the same job files, review routing, gate, and dashboard.
-Each job has its own branch and Git worktree. Job state lives under
-`factory/jobs/`, so another run can pick up where an interrupted one stopped.
-Run one orchestrator per checkout at a time.
+1. **Stage 1 — Grill → `design.md`:** `intake` and `grill` explore the target repo(s) (assisted by hash-gated `factory/index.sh` → `.repo-context.md`), write `investigation.md`, and surface structured decision cards in the **Deliberación** tab. Finishing the grill consolidates everything into `design.md`.
+2. **Stage 2 — Spec → `spec.md` + `plan.md`:** `spec-writer` consumes `design.md` and produces `spec.md` + an ordered checklist in `plan.md` (plus `repos/<repo-name>/spec.md` and `plan.md` for multi-repo jobs).
+3. **Stage 3 — Factory Loops → PR(s):** For each target repo in `target_repos`, `builder` → `gate` (`checks.sh`) → routed `reviewer-*` → `approver` runs inside isolated worktrees under `$JOBS_DIR/<job-id>/worktrees/<repo-name>`. On approval, the factory pushes `factory/<job-id>` and opens ready-for-review PR(s) via `gh pr create` — **never auto-merging to `main`** — with cross-links between sibling PRs in multi-repo runs, followed by a post-merge `retro` pass for ADRs and `docs/lessons-learned.md`.
 
 ## The guide
 

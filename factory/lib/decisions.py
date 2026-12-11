@@ -280,6 +280,36 @@ def render_grill_decisions_md(grill_state: dict[str, Any], issue_number: int, is
     return "\n".join(lines).strip() + "\n"
 
 
+def render_design_md(job: dict[str, Any], job_dir: Path, grill_decisions_md: str) -> str:
+    """Consolidate investigation.md, grill-decisions.md, and target_repos into Stage 1's design.md."""
+    title = job.get("title") or job.get("id") or "Design"
+    target_repos = job.get("target_repos") or []
+    inv_path = job_dir / "investigation.md"
+    investigation = inv_path.read_text(encoding="utf-8").strip() if inv_path.is_file() else ""
+
+    lines = [
+        f"# Design: {title}",
+        "",
+        "## Summary",
+        f"- Consolidated design document for `{job.get('id', 'job')}` bridging Stage 1 (Grill) to Stage 2 (Spec).",
+        f"- Target repositories: {len(target_repos) or 1}.",
+        "",
+        "## Target Repositories",
+        "",
+    ]
+    if target_repos:
+        for r in target_repos:
+            lines.append(f"- **{r['name']}**: `{r['path']}` (base: `{r.get('base_branch', 'main')}`)")
+    else:
+        lines.append("- Current repository")
+
+    if investigation:
+        lines += ["", "## Investigation", "", investigation]
+
+    lines += ["", "## Settled Decisions", "", grill_decisions_md.strip()]
+    return "\n".join(lines).strip() + "\n"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

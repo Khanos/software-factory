@@ -481,19 +481,22 @@ const COLUMNS = [
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
   { label: 'Needs human', who: 'you', stages: ['needs-human'], cls: 'human' },
-  { label: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
+  { label: 'Done', who: 'pr-ready · merged · rejected', stages: ['pr-ready', 'merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
 const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
 const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
-const AUTH_TOKEN = new URLSearchParams(location.search).get('t') || ''
+const URL_PARAMS = new URLSearchParams(location.search)
+const AUTH_TOKEN = URL_PARAMS.get('t') || ''
+const INITIAL_JOB_PARAM = URL_PARAMS.get('job') || null
+const INITIAL_TAB_PARAM = URL_PARAMS.get('tab') === 'monitoring' ? 'monitoring' : 'deliberation'
 const DELIB_STAGES = new Set(['grill', 'needs-info', 'needs-human'])
 let useApi = false
-let mainTab = 'deliberation'
+let mainTab = INITIAL_TAB_PARAM
 let sideTab = 'visual'
 let sideCollapsed = false
-let selectedDelibJobId = null
-let selectedDelibDoc = 'intake.md'
+let selectedDelibJobId = INITIAL_JOB_PARAM
+let selectedDelibDoc = 'design.md'
 let focusedCardIdx = 0
 let wsTab = 'reports'
 let currentGrill = null
@@ -581,8 +584,19 @@ const link = (url, text) =>
   url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : `<span>${text}</span>`
 
 function links(job) {
-  const out = [link(job.issue_url, `issue #${job.issue}`)]
-  if (job.pr) out.push(link(job.pr_url, `PR #${job.pr}`))
+  const out = []
+  if (job.issue) out.push(link(job.issue_url, `issue #${job.issue}`))
+  const prs = Array.isArray(job.prs) && job.prs.length
+    ? job.prs
+    : (job.target_repos || []).filter((r) => r.pr_url).map((r) => ({ repo: r.name, url: r.pr_url, number: r.pr }))
+  if (prs.length) {
+    for (const p of prs) {
+      const label = p.repo ? `PR ${p.repo}${p.number ? ` #${p.number}` : ''}` : `PR #${p.number || ''}`
+      out.push(link(p.url, label))
+    }
+  } else if (job.pr) {
+    out.push(link(job.pr_url, `PR #${job.pr}`))
+  }
   return out.join('')
 }
 
@@ -798,7 +812,7 @@ async function renderDelibSide(job, grill) {
     `
   }
 
-  const docNames = ['investigation.md', 'intake.md', 'grill-decisions.md', 'spec.md', 'plan.md', 'adr.md']
+  const docNames = ['design.md', 'investigation.md', 'intake.md', 'grill-decisions.md', 'spec.md', 'plan.md', 'adr.md']
   const available = new Set(job.reports || [])
   const pills = docNames.map((name) => `<button class="btn ${selectedDelibDoc === name ? 'primary' : ''}" data-delib-doc="${esc(name)}" ${useApi && !available.has(name) ? 'disabled' : ''}>${esc(name)}</button>`).join('')
   let docHtml = '<p class="q-body">Documento aún no generado.</p>'
@@ -898,7 +912,7 @@ async function listFiles(dir) {
   return out
 }
 
-const ORDER = ['issue.md', 'investigation.md', 'intake.md', 'grill-decisions.md', 'grill.md', 'spec.md', 'plan.md', 'build.md', 'decision.md', 'adr.md', 'retro.md', 'rejection.md', 'routing.jsonl']
+const ORDER = ['task.md', 'issue.md', 'investigation.md', 'intake.md', 'grill-decisions.md', 'design.md', 'grill.md', 'spec.md', 'plan.md', 'build.md', 'decision.md', 'adr.md', 'retro.md', 'rejection.md', 'routing.jsonl']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {
@@ -1456,6 +1470,7 @@ function markdown(src) {
   return html
 }
 
+setMainTab(mainTab)
 poll()
 setInterval(poll, POLL_MS)
 </script>

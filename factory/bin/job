@@ -38,6 +38,7 @@ from factory.lib.decisions import (
     extract_decisions_block,
     load_grill_state,
     merge_decisions_into_grill,
+    render_design_md,
     render_grill_decisions_md,
     save_grill_state,
     should_grill as _should_grill,
@@ -45,11 +46,19 @@ from factory.lib.decisions import (
 )
 from factory.lib.logging import estimate_cost_usd, read_routing_events, summarize_routing
 from factory.lib.orchestrator import FactoryError, execute_stage
+from factory.lib.paths import (
+    discover_target_repos,
+    job_worktree_path,
+    resolve_factory_home,
+    resolve_jobs_dir,
+)
 from factory.lib.probe import probe_providers
 from factory.lib.retro import apply_retro_outputs, should_run_retro
 
-FACTORY = REPO / "factory"
-JOBS = FACTORY / "jobs"
+FACTORY_HOME = resolve_factory_home()
+REPO = FACTORY_HOME
+FACTORY = FACTORY_HOME / "factory"
+JOBS = resolve_jobs_dir(factory_home=FACTORY_HOME)
 BIN = FACTORY / "bin"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 LABELS = CONFIG["labels"]
@@ -65,11 +74,11 @@ TRANSITIONS = {
     "build": {"gate", "needs-human"},
     "gate": {"review", "build", "needs-human"},
     "review": {"approve", "build", "needs-human"},
-    "approve": {"merging", "needs-human"},
+    "approve": {"pr-ready", "merging", "needs-human"},
     "merging": {"needs-human"},
-    "needs-human": {"build", "merging", "rejected"},
+    "needs-human": {"build", "pr-ready", "merging", "rejected"},
 }
-TERMINAL = {"merged", "rejected"}
+TERMINAL = {"pr-ready", "merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
 WAITING = {"needs-info", "grill", "needs-human"}
@@ -393,7 +402,27 @@ def next_round(job):
     job["reviews"] = {}
 
 
+def _ensure_repo_worktree(repo_path: Path, worktree: Path, branch: str, base_branch: str):
+    if worktree.exists():
+        require(run(["git", "rev-parse", "--show-toplevel"], cwd=worktree).stdout.strip() == str(worktree)
+                and run(["git", "branch", "--show-current"], cwd=worktree).stdout.strip() == branch,
+                f"{worktree} is not the expected worktree on {branch}")
+    else:
+        fetch = run(["git", "fetch", "origin", base_branch], cwd=repo_path, check=False)
+        start_ref = f"origin/{base_branch}" if fetch.returncode == 0 else base_branch
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "worktree", "add", "-b", branch, str(worktree), start_ref], cwd=repo_path)
+
+
 def _ensure_worktree(job):
+    d = job_dir(job["id"])
+    target_repos = job.get("target_repos") or []
+    if target_repos:
+        for repo_info in target_repos:
+            wt = job_worktree_path(d, repo_info["name"])
+            _ensure_repo_worktree(Path(repo_info["path"]), wt, job["branch"], repo_info.get("base_branch") or BASE)
+        job["worktree"] = str(job_worktree_path(d, target_repos[0]["name"]))
+        return
     worktree = Path(job["worktree"])
     if worktree.exists():
         require(git(job, "rev-parse", "--show-toplevel").stdout.strip() == str(worktree)
@@ -421,15 +450,16 @@ def advance(job, stage):
     elif stage == "rejected" and old in WAITING:
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
         reason = (d / "rejection.md").read_text().split("\n", 1)[1].strip()
-        comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
-        waiting_label = {
-            "needs-info": LABELS["needs_info"],
-            "needs-human": LABELS["needs_human"],
-            "grill": LABELS.get("grill"),
-        }.get(old)
-        remove_labels = ",".join(l for l in (LABELS["queue"], waiting_label) if l)
-        label("issue", job["issue"], remove=remove_labels)
-        if job["pr"]:
+        if job.get("issue"):
+            comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
+            waiting_label = {
+                "needs-info": LABELS["needs_info"],
+                "needs-human": LABELS["needs_human"],
+                "grill": LABELS.get("grill"),
+            }.get(old)
+            remove_labels = ",".join(l for l in (LABELS["queue"], waiting_label) if l)
+            label("issue", job["issue"], remove=remove_labels)
+        if job.get("pr"):
             gh("pr", "close", str(job["pr"]))
             run(["git", "push", "origin", "--delete", job["branch"]], check=False)
 
@@ -443,23 +473,24 @@ def advance(job, stage):
             title += f" (complexity {i.get('complexity') or i['risk']}, risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
         if stage == "spec":
             _ensure_worktree(job)
-        body = f"{title}\n\n{intake_body()}"
-        comments = fetch_issue(job["issue"])["comments"]
-        if not comments or comments[-1]["body"] != f"{MARKER}\n{body}" or (
-            comments[-1]["author"]["login"] != operator()
-        ):
-            comment("issue", job["issue"], body)
-        if stage == "needs-info":
-            label("issue", job["issue"], add=LABELS["needs_info"])
-        elif stage == "grill" and LABELS.get("grill"):
-            label("issue", job["issue"], add=LABELS["grill"])
-        elif stage == "rejected":
-            label("issue", job["issue"], remove=LABELS["queue"])
+        if job.get("issue"):
+            body = f"{title}\n\n{intake_body()}"
+            comments = fetch_issue(job["issue"])["comments"]
+            if not comments or comments[-1]["body"] != f"{MARKER}\n{body}" or (
+                comments[-1]["author"]["login"] != operator()
+            ):
+                comment("issue", job["issue"], body)
+            if stage == "needs-info":
+                label("issue", job["issue"], add=LABELS["needs_info"])
+            elif stage == "grill" and LABELS.get("grill"):
+                label("issue", job["issue"], add=LABELS["grill"])
+            elif stage == "rejected":
+                label("issue", job["issue"], remove=LABELS["queue"])
 
     elif old == "grill" and stage == "spec":
         require(job["agents"], "route the job first: factory/bin/route " + job["id"])
         _ensure_worktree(job)
-        if LABELS.get("grill"):
+        if job.get("issue") and LABELS.get("grill"):
             label("issue", job["issue"], remove=LABELS["grill"])
 
     elif old == "needs-info":
@@ -533,7 +564,7 @@ def advance(job, stage):
                 next_round(job)
 
     elif old == "approve":
-        want = "APPROVE" if stage == "merging" else "ESCALATE"
+        want = "APPROVE" if stage in {"merging", "pr-ready"} else "ESCALATE"
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
 
@@ -548,19 +579,20 @@ def advance(job, stage):
         next_round(job)
         label("issue", job["issue"], remove=LABELS["needs_human"])
 
-    if stage == "needs-human":
+    if stage == "needs-human" and (job.get("pr") or job.get("issue")):
         raw_decision = (d / "decision.md").read_text().split("\n", 1)[1].strip()
         body = f"### Factory: needs a human\n\n{strip_decisions_block(raw_decision)}"
-        if job["pr"]:
+        if job.get("pr"):
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
             comment("pr", job["pr"], body)
-        else:
+        elif job.get("issue"):
             comment("issue", job["issue"], body)
-        label("issue", job["issue"], add=LABELS["needs_human"])
+        if job.get("issue"):
+            label("issue", job["issue"], add=LABELS["needs_human"])
 
-    if stage in TERMINAL and Path(job["worktree"]).exists():
-        run(["git", "worktree", "remove", "--force", job["worktree"]])
+    if stage in {"merged", "rejected"} and job.get("worktree") and Path(job["worktree"]).exists():
+        run(["git", "worktree", "remove", "--force", job["worktree"]], check=False)
         run(["git", "branch", "-D", job["branch"]], check=False)
 
     job["stage"] = stage
@@ -725,6 +757,109 @@ def run_retro_if_needed(job):
         return None
 
 
+def cmd_create_task(title, text, repo_args=None, cwd=None):
+    """Create a local on-demand job from text/ticket/doc with zero GitHub issue dependency."""
+    title = (title or "").strip() or (text.strip().splitlines()[0][:72] if text.strip() else "On-demand task")
+    JOBS.mkdir(parents=True, exist_ok=True)
+    numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.is_dir() and p.name[:3].isdigit()]
+    job_id = f"{max(numbers, default=0) + 1:03d}-{slugify(title)}"
+    d = job_dir(job_id)
+    d.mkdir(parents=True, exist_ok=True)
+    target_repos = discover_target_repos(repo_args=repo_args, cwd=cwd, default_base=BASE)
+    primary_wt = str(job_worktree_path(d, target_repos[0]["name"])) if target_repos else None
+    job = {
+        "id": job_id,
+        "issue": None,
+        "title": title,
+        "issue_url": None,
+        "issue_labels": [LABELS.get("grill", "factory:grill")],
+        "target_repos": target_repos,
+        "pr": None,
+        "pr_url": None,
+        "prs": [],
+        "branch": f"factory/{job_id}",
+        "worktree": primary_wt,
+        "stage": "intake",
+        "round": 0,
+        "round_limit": CONFIG["max_rounds"],
+        "events_handled": 0,
+        "intake": None,
+        "agents": None,
+        "routing": {"stages": {}, "total_attempts": 0, "total_fallbacks": 0},
+        "gate": None,
+        "reviews": {},
+        "cost_usd": 0.0,
+        "started": now(),
+        "ended": None,
+    }
+    task_md = f"# {title}\n\n## Task\n\n{text.strip()}\n"
+    if target_repos:
+        task_md += "\n## Candidate Repositories\n\n" + "\n".join(
+            f"- **{r['name']}**: `{r['path']}` (base: `{r['base_branch']}`)" for r in target_repos
+        ) + "\n"
+    (d / "task.md").write_text(task_md, encoding="utf-8")
+    (d / "issue.md").write_text(task_md, encoding="utf-8")
+    save(job)
+    print(job_id)
+    return job
+
+
+def open_prs_for_job(job, *, git_fn=None, gh_fn=None):
+    """Push factory/<job-id> and open ready-for-review PR(s) across all target_repos (never auto-merges)."""
+    d = job_dir(job["id"])
+    branch = job["branch"]
+    target_repos = job.get("target_repos") or [
+        {"name": REPO.name, "path": str(REPO), "base_branch": BASE, "pr_url": None, "status": "pending"}
+    ]
+    _git = git_fn or (lambda cwd, *a, check=True: run(["git", *a], cwd=cwd, check=check))
+    _gh = gh_fn or (lambda cwd, *a: run(["gh", *a], cwd=cwd).stdout.strip())
+
+    created = []
+    for repo_info in target_repos:
+        wt = job_worktree_path(d, repo_info["name"])
+        if not wt.exists():
+            wt = Path(job["worktree"]) if job.get("worktree") and Path(job["worktree"]).exists() else Path(repo_info["path"])
+        base = repo_info.get("base_branch") or BASE
+        _git(wt, "push", "-u", "origin", branch)
+        existing_raw = _gh(wt, "pr", "list", "--head", branch, "--state", "open", "--json", "number,url")
+        existing = json.loads(existing_raw) if existing_raw else []
+        if existing:
+            pr_num, pr_url = existing[0]["number"], existing[0]["url"]
+            _gh(wt, "pr", "ready", str(pr_num))
+        else:
+            body_parts = [f"Automated implementation for `{job['id']}`: **{job['title']}**."]
+            if job.get("issue"):
+                body_parts.append(f"Closes #{job['issue']}")
+            pr_url = _gh(
+                wt, "pr", "create", "--base", base, "--head", branch,
+                f"--title={job['title']}", f"--body={'\n\n'.join(body_parts)}",
+            )
+            m = re.search(r"/pull/(\d+)", pr_url)
+            pr_num = int(m.group(1)) if m else None
+        repo_info["pr_url"] = pr_url
+        repo_info["pr"] = pr_num
+        repo_info["status"] = "pr-open"
+        created.append((wt, repo_info))
+
+    # Cross-link sibling PRs when multiple repositories have PRs
+    if len(created) > 1:
+        for wt, cur in created:
+            siblings = [f"- **{other['name']}**: {other['pr_url']}" for _, other in created if other["name"] != cur["name"]]
+            cross_body = (
+                f"Automated implementation for `{job['id']}`: **{job['title']}**.\n\n"
+                "## Related Pull Requests\n\n" + "\n".join(siblings)
+            )
+            if cur.get("pr"):
+                _gh(wt, "pr", "edit", str(cur["pr"]), "--body", cross_body)
+
+    job["target_repos"] = target_repos
+    job["prs"] = [{"repo": r["name"], "url": r["pr_url"], "number": r.get("pr")} for r in target_repos if r.get("pr_url")]
+    if job["prs"]:
+        job["pr_url"] = job["prs"][0]["url"]
+        job["pr"] = job["prs"][0].get("number")
+    return job
+
+
 def finish_grill(job, skipped=False):
     require(job["stage"] == "grill", f"{job['id']} is in {job['stage']}, not grill")
     d = job_dir(job["id"])
@@ -732,10 +867,14 @@ def finish_grill(job, skipped=False):
     state["skipped"] = bool(skipped)
     state["done"] = True
     save_grill_state(d, state)
-    decisions_md = render_grill_decisions_md(state, job["issue"], job.get("title") or job["id"])
+    issue_num = job.get("issue") or 0
+    decisions_md = render_grill_decisions_md(state, issue_num, job.get("title") or job["id"])
     (d / "grill-decisions.md").write_text(decisions_md, encoding="utf-8")
-    summary_section = section(d / "grill-decisions.md", "Summary") or "- Grill completed."
-    comment("issue", job["issue"], f"### Factory: Grill decisions\n\n{summary_section}")
+    design_md = render_design_md(job, d, decisions_md)
+    (d / "design.md").write_text(design_md, encoding="utf-8")
+    if job.get("issue"):
+        summary_section = section(d / "grill-decisions.md", "Summary") or "- Grill completed."
+        comment("issue", job["issue"], f"### Factory: Grill decisions\n\n{summary_section}")
     return advance(job, "spec")
 
 
@@ -824,6 +963,27 @@ def main(argv):
             cmd_queue()
         elif cmd == "create" and len(args) == 1 and args[0].isdigit():
             cmd_create(args[0])
+        elif cmd == "create-task":
+            title = ""
+            repo_args = []
+            i = 0
+            while i < len(args):
+                if args[i] == "--title" and i + 1 < len(args):
+                    title = args[i + 1]
+                    i += 2
+                elif args[i] == "--repo" and i + 1 < len(args):
+                    repo_args.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            cmd_create_task(title, sys.stdin.read(), repo_args=repo_args or None)
+        elif cmd == "open-prs" and len(args) == 1:
+            job = open_prs_for_job(sync(resolve(args[0])))
+            job = advance(job, "pr-ready")
+            save(sync(job))
+            urls = ", ".join(p["url"] for p in job.get("prs") or [])
+            print(f"{job['id']}: pr-ready ({urls})")
+            run_retro_if_needed(job)
         elif cmd == "advance" and len(args) == 2:
             job = advance(sync(resolve(args[0])), args[1])
             save(sync(job))

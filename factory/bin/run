@@ -8,19 +8,22 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 from threading import Lock
 import time
+import webbrowser
 
-REPO = Path(__file__).resolve().parents[2]
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+FACTORY_HOME = Path(__file__).resolve().parents[2]
+if str(FACTORY_HOME) not in sys.path:
+    sys.path.insert(0, str(FACTORY_HOME))
 
-from factory.lib.context import ensure_repo_context
+from factory.lib.context import ensure_repo_context, ensure_repos_context
 from factory.lib.decisions import extract_artifact_block, should_grill
 from factory.lib.events import (
     drain_global_requests,
@@ -30,15 +33,18 @@ from factory.lib.events import (
     read_pending_events,
 )
 from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
+from factory.lib.paths import job_worktree_path, resolve_factory_home, resolve_jobs_dir
 from factory.lib.probe import probe_providers
 
+REPO = resolve_factory_home()
 FACTORY = REPO / "factory"
-JOBS = FACTORY / "jobs"
+JOBS = resolve_jobs_dir(factory_home=REPO)
 BIN = FACTORY / "bin"
 CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
 BASE = CONFIG["base_branch"]
 STATE_COMMANDS = Lock()
 CIRCUIT_LOCK = Lock()
+ACTIVE_STAGES = {"intake", "spec", "build", "gate", "review", "approve"}
 
 
 def command(args, *, cwd=REPO, check=True, stdin=None):
@@ -180,6 +186,42 @@ def review(job, folder: Path, availability, profile: str, unhealthy: set) -> Non
         advance(job, "approve")
 
 
+def ensure_dashboard_running(port: int = 5190) -> str:
+    """Ensure factory/bin/dashboard is listening on localhost:<port>, launching detached if needed."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return f"http://localhost:{port}"
+    except OSError:
+        pass
+    dash = BIN / "dashboard"
+    if dash.is_file():
+        env = dict(os.environ)
+        env["FACTORY_HOME"] = str(REPO)
+        env["FACTORY_JOBS_DIR"] = str(JOBS)
+        res = subprocess.run(
+            ["node", str(dash), "--jobs-dir", str(JOBS), "--port", str(port), "--detach"],
+            cwd=REPO,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if res.stdout.strip():
+            print(res.stdout.strip(), flush=True)
+    return f"http://localhost:{port}"
+
+
+def open_dashboard_url(job_id: str, tab: str = "deliberation", port: int = 5190, *, open_browser: bool = True) -> str:
+    base = ensure_dashboard_running(port=port)
+    url = f"{base}/?job={job_id}&tab={tab}"
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    return url
+
+
 def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy: set) -> None:
     folder = JOBS / job_id
     while True:
@@ -197,8 +239,9 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
             if decision == "DECISION: ACCEPT":
                 print(factory("route", job_id).stdout.strip(), flush=True)
                 refreshed = load(job_id)
+                # On-demand tasks (issue is None) always go through Stage 1: Grill -> design.md
                 grill_label = (CONFIG.get("labels") or {}).get("grill", "factory:grill")
-                if should_grill(refreshed, grill_label=grill_label):
+                if refreshed.get("issue") is None or should_grill(refreshed, grill_label=grill_label):
                     advance(refreshed, "grill")
                     grill_path = folder / "grill.md"
                     if not grill_path.is_file():
@@ -222,6 +265,14 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
                 plan = extract_artifact_block(spec_report, "plan")
                 if plan:
                     atomic_write(folder / "plan.md", plan)
+                for repo_info in job.get("target_repos") or []:
+                    rname = repo_info["name"]
+                    rspec = extract_artifact_block(spec_report, f"spec:{rname}")
+                    rplan = extract_artifact_block(spec_report, f"plan:{rname}")
+                    if rspec:
+                        atomic_write(folder / "repos" / rname / "spec.md", rspec)
+                    if rplan:
+                        atomic_write(folder / "repos" / rname / "plan.md", rplan)
             advance(job, "build")
         elif stage == "build":
             build(job, folder, availability, profile, unhealthy)
@@ -245,21 +296,17 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
                     run_stage(job, folder, "approver", path.name, availability, profile, unhealthy),
                 )
             report = validate_report("approver", checkpoint.read_text(encoding="utf-8"), CONFIG)
-            if report.startswith("APPROVE\n") and not auto_merge:
-                report = "ESCALATE\n" + report.partition("\n")[2] + (
-                    "\n## Merge approval\nThe factory approver approved this change. "
-                    "Merge the PR on GitHub to accept it (or re-run with `--auto-merge`).\n"
-                )
             atomic_write(path, report)
             if report.startswith("ESCALATE\n"):
                 advance(job, "needs-human")
             else:
-                print(factory("job", "merge", job_id).stdout.strip(), flush=True)
+                # Stage 3 ends by opening ready-for-review PR(s); never auto-merges to main.
+                print(factory("job", "open-prs", job_id).stdout.strip(), flush=True)
         elif stage == "merging":
             if not auto_merge:
                 raise FactoryError("merge already started; resume with --auto-merge to finish it")
             print(factory("job", "merge", job_id).stdout.strip(), flush=True)
-        elif stage in {"needs-info", "needs-human", "merged", "rejected"}:
+        elif stage in {"needs-info", "needs-human", "pr-ready", "merged", "rejected"}:
             return
         else:
             raise FactoryError(f"unknown stage {stage!r}")
@@ -308,10 +355,57 @@ def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]
     return drained, stage_changed
 
 
-def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual: bool = False) -> bool:
-    ctx_status = ensure_repo_context(REPO, JOBS, CONFIG)
-    if ctx_status.get("indexed"):
-        print(f"factory: indexed repo context ({ctx_status['hash'][:7]}) -> {ctx_status['output']}", flush=True)
+def local_active_jobs(job_filter: str | None = None) -> list[dict]:
+    """List local jobs in JOBS_DIR that are in an active non-waiting stage."""
+    if not JOBS.is_dir():
+        return []
+    out = []
+    for folder in sorted(JOBS.iterdir()):
+        jf = folder / "job.json"
+        if not jf.is_file():
+            continue
+        job = json.loads(jf.read_text(encoding="utf-8"))
+        if job_filter and job["id"] != job_filter and str(job.get("issue")) != job_filter:
+            continue
+        if job.get("stage") in ACTIVE_STAGES:
+            out.append(job)
+    return out
+
+
+def start_task(
+    title: str,
+    text: str,
+    repo_args: list[str] | None,
+    profile: str,
+    *,
+    open_browser: bool = True,
+    dashboard_port: int = 5190,
+) -> dict:
+    """On-demand entry point: create task.md -> pre-flight -> intake -> grill -> open dashboard."""
+    create_args = ["job", "create-task"]
+    if title:
+        create_args += ["--title", title]
+    for r in repo_args or []:
+        create_args += ["--repo", r]
+    job_id = factory(*create_args, stdin=text).stdout.strip()
+    job = load(job_id)
+
+    target_repos = job.get("target_repos") or []
+    if target_repos:
+        ensure_repos_context(target_repos, JOBS, CONFIG, factory_home=REPO)
+    else:
+        ensure_repo_context(REPO, JOBS, CONFIG)
+
+    availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
+    unhealthy: set[tuple[str, str]] = set()
+    run_job(job_id, False, availability, profile, unhealthy)
+    url = open_dashboard_url(job_id, tab="deliberation", port=dashboard_port, open_browser=open_browser)
+    print(f"factory: started {job_id} -> {url}", flush=True)
+    return {"job_id": job_id, "url": url}
+
+
+def run_queue(job_filter: str | None, auto_merge: bool, profile: str, *, async_visual: bool = False) -> bool:
+    """Process local on-demand jobs and dashboard events without polling gh issue list."""
     availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
     avail_summary = ", ".join(
         f"{name}({len(info['models'])})"
@@ -325,8 +419,6 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual
     failed = set()
     touched = set()
     unhealthy: set[tuple[str, str]] = set()
-    # Reconcile merged PRs / GitHub state first so stale dashboard events are marked superseded.
-    list(queue())
     drain_all_events(availability, profile, unhealthy, async_visual=async_visual)
     concurrency = int(CONFIG.get("concurrency", 1))
     if concurrency < 1:
@@ -335,32 +427,27 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         while True:
             batch = {}
-            rows = list(queue())
-            for action, number, job_id, stage, note in rows:
-                if number in failed or (issue is not None and number != issue):
+            active = local_active_jobs(job_filter)
+            for job in active:
+                jid = job["id"]
+                if jid in failed:
                     continue
-                if action not in {"new", "resume"}:
-                    print(f"#{number}: {action} — {note}", flush=True)
-                    continue
-                if action == "new":
-                    job_id = factory("job", "create", str(number)).stdout.strip()
-                elif stage == "needs-info":
-                    advance(load(job_id), "intake")
-                touched.add(job_id)
-                batch[pool.submit(run_job, job_id, auto_merge, availability, profile, unhealthy)] = (number, job_id)
+                target_repos = job.get("target_repos") or []
+                if target_repos:
+                    ensure_repos_context(target_repos, JOBS, CONFIG, factory_home=REPO)
+                touched.add(jid)
+                batch[pool.submit(run_job, jid, auto_merge, availability, profile, unhealthy)] = jid
                 if len(batch) == concurrency:
                     break
-            if issue is not None and not touched and all(row[1] != issue for row in rows):
-                raise FactoryError(f"#{issue} is not in the open factory queue")
             if not batch:
                 break
-            for future, (number, job_id) in batch.items():
+            for future, jid in batch.items():
                 try:
                     future.result()
                 except (FactoryError, OSError, ValueError, KeyError) as exc:
-                    failed.add(number)
-                    print(f"{job_id}: {exc}", file=sys.stderr)
-            if issue is not None:
+                    failed.add(jid)
+                    print(f"{jid}: {exc}", file=sys.stderr)
+            if job_filter is not None:
                 break
     if touched:
         print(factory("job", "summary", *sorted(touched)).stdout, end="")
@@ -370,11 +457,25 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    run = sub.add_parser("run", help="run one issue or drain the queue")
-    run.add_argument("issue", nargs="?", type=int)
-    run.add_argument("--auto-merge", action="store_true", help="allow the factory to merge approved PRs")
-    run.add_argument("--watch", action="store_true", help="keep watching for dashboard events.jsonl and queue updates")
-    run.add_argument("--poll-interval", type=float, default=45.0, help="seconds between GitHub queue polls in --watch mode (default: 45)")
+    start_cmd = sub.add_parser("start", help="start a new on-demand grill job from text, file, or stdin")
+    start_cmd.add_argument("--title", default="", help="short title for the task")
+    start_cmd.add_argument("--text", default=None, help="inline task description")
+    start_cmd.add_argument("--file", default=None, help="path to a task/ticket/spec file")
+    start_cmd.add_argument("--stdin", action="store_true", help="read task description from stdin")
+    start_cmd.add_argument("--repo", action="append", default=[], help="target repository path (repeatable)")
+    start_cmd.add_argument("--no-open", action="store_true", help="do not auto-open the browser")
+    start_cmd.add_argument("--port", type=int, default=5190, help="dashboard port (default: 5190)")
+    start_cmd.add_argument(
+        "--profile",
+        choices=("balanced", "fast", "quality"),
+        default=CONFIG.get("default_profile", "balanced"),
+        help="cost/speed routing profile",
+    )
+
+    run = sub.add_parser("run", help="run active local jobs or watch dashboard events")
+    run.add_argument("job", nargs="?", default=None)
+    run.add_argument("--auto-merge", action="store_true", help="allow manual merge completion")
+    run.add_argument("--watch", action="store_true", help="keep watching for dashboard events.jsonl and start requests")
     run.add_argument("--dashboard", action="store_true", help="launch the local Node.js dashboard server alongside run")
     run.add_argument(
         "--profile",
@@ -385,7 +486,7 @@ def main() -> int:
     probe = sub.add_parser("probe", help="probe available providers and models")
     probe.add_argument("--no-cache", action="store_true", help="ignore TTL probe cache")
     for action in ("feedback", "reject"):
-        sub.add_parser(action).add_argument("issue", type=int)
+        sub.add_parser(action).add_argument("job")
     args = parser.parse_args()
 
     if args.action == "probe":
@@ -393,53 +494,43 @@ def main() -> int:
         print(json.dumps(probe_providers(CONFIG, cache_path=cache), indent=2))
         return 0
 
-    if args.action == "run" and args.dashboard:
-        dash = BIN / "dashboard"
-        if dash.exists():
-            res = command(["node", str(dash), "--detach"], check=False)
-            if res.stdout.strip():
-                print(res.stdout.strip(), flush=True)
-
-    def _create_issue(title: str, body: str, labels: list[str]) -> None:
-        cmd = ["gh", "issue", "create", "--title", title, "--body", body or "Started from Software Factory dashboard."]
-        for lbl in labels:
-            cmd += ["--label", lbl]
-        out = command(cmd).stdout.strip()
-        print(f"factory: created issue for grill: {out}", flush=True)
-
-    def _drain_local_once() -> bool:
+    if args.action == "start":
+        if args.text is not None:
+            text = args.text
+        elif args.file:
+            text = Path(args.file).read_text(encoding="utf-8")
+        elif args.stdin or not sys.stdin.isatty():
+            text = sys.stdin.read()
+        else:
+            raise FactoryError("provide --text, --file, or --stdin")
         with run_lock():
-            availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
-            unhealthy: set[tuple[str, str]] = set()
-            _, stage_changed = drain_all_events(availability, args.profile, unhealthy, async_visual=True)
-            return stage_changed
+            start_task(
+                args.title,
+                text,
+                args.repo or None,
+                args.profile,
+                open_browser=not args.no_open,
+                dashboard_port=args.port,
+            )
+        return 0
+
+    if args.action == "run" and args.dashboard:
+        ensure_dashboard_running(port=5190)
+
+    def _create_local_task(title: str, body: str, _labels: list[str]) -> None:
+        start_task(title, body or title, None, args.profile, open_browser=False)
 
     def _run_once(*, async_visual: bool = False) -> int:
         with run_lock():
-            if not shutil.which("gh"):
-                raise FactoryError("gh must be on PATH")
-            if Path(git(REPO, "rev-parse", "--show-toplevel").strip()).resolve() != REPO:
-                raise FactoryError("install the factory at the target Git checkout's root")
-            git(REPO, "remote", "get-url", "origin")
-            drain_global_requests(JOBS, create_issue_fn=_create_issue)
-            return int(run_queue(args.issue, args.auto_merge, args.profile, async_visual=async_visual))
+            drain_global_requests(JOBS, create_issue_fn=_create_local_task)
+            return int(run_queue(args.job, args.auto_merge, args.profile, async_visual=async_visual))
 
     if args.action == "run" and args.watch:
-        poll_interval = max(2.0, float(args.poll_interval))
-        last_gh_poll = 0.0
         try:
+            _run_once(async_visual=True)
             while True:
-                now_mono = time.monotonic()
-                need_gh_sync = last_gh_poll == 0.0 or (now_mono - last_gh_poll) >= poll_interval
-                if has_pending_requests(JOBS):
-                    need_gh_sync = True
-                if need_gh_sync:
+                if has_pending_requests(JOBS) or has_pending_events(JOBS) or local_active_jobs(args.job):
                     _run_once(async_visual=True)
-                    last_gh_poll = time.monotonic()
-                elif has_pending_events(JOBS):
-                    if _drain_local_once():
-                        _run_once(async_visual=True)
-                        last_gh_poll = time.monotonic()
                 time.sleep(2.0)
         except KeyboardInterrupt:
             return 0
@@ -448,7 +539,7 @@ def main() -> int:
         return _run_once()
 
     with run_lock():
-        result = factory("job", args.action, str(args.issue), stdin=sys.stdin.read())
+        result = factory("job", args.action, str(args.job), stdin=sys.stdin.read())
         print(result.stdout, end="")
     return 0
 
