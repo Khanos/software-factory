@@ -1,36 +1,49 @@
 ---
 name: factory
-description: Run or inspect the on-demand multi-provider Software Factory (local or global, single- or multi-repo). Use to start a new Grill-First task from text, ticket, or file, watch dashboard events, probe providers, or manage jobs.
+description: Fully automatic, on-demand multi-provider Software Factory (local or global, single- or multi-repo). Use when the user invokes /factory <task>, $factory <task>, or asks to build a feature, ticket, or doc with the software factory. The agent handles every command automatically so the user never needs to touch a terminal.
 ---
 
-# Software Factory (On-Demand, Local or Global)
+# Software Factory (Zero-Terminal Autonomous Playbook)
 
-Works both inside a repo with `./factory/` and globally via `FACTORY_HOME`
-(installed via `factory/bin/install-global` into `~/.agents/skills/factory` and
-`~/.claude/skills/factory`).
+**The user never runs terminal commands.** Whenever the user invokes `/factory <task>`
+(or `$factory <task>`, or describes a feature/ticket/doc to run through the factory),
+**you** execute every step below automatically and hand them the live browser URL.
 
-Resolve the runner binary as:
-- `./factory/bin/run` when inside a repo that contains `factory/bin/run`, or
-- `"${FACTORY_HOME:-$HOME/workspace/software-factory}/factory/bin/run"` when invoked globally.
+## 1. Locate `FACTORY_HOME`
 
-## Strict 3-Stage Flow
+Resolve `FACTORY_HOME` in this order:
+1. `./factory/bin/run` if the current repo has a local install (`FACTORY_HOME=$PWD`).
+2. `$FACTORY_HOME` if set in the environment.
+3. The repository root behind this skill file (`dirname` of `readlink -f` on this `SKILL.md`, 3 levels up, e.g. `~/workspace/software-factory`).
 
-`Input (text/ticket/doc) -> 1. Grill -> design.md -> 2. Spec -> 3. Factory Loops -> PR(s)`
+## 2. Start the task automatically (`/factory <task>`)
 
-## Commands
+1. Derive a short `--title` (3–7 words) from the user's request. If they passed a file
+   path (ticket/doc), use `--file <path>`; otherwise pass their request via `--text "..."`
+   (or `--stdin`). Pass `--repo <path>` if they named specific target repositories
+   (otherwise omit it: `start` auto-detects the current Git repo or child Git repos
+   in a multi-repo workspace).
+2. Run:
+   ```bash
+   "$FACTORY_HOME/factory/bin/run" start --title "<title>" --text "<request>" [--repo <path> ...]
+   ```
+   This automatically creates `task.md`, runs pre-flight context indexing + `probe`,
+   runs `intake` → `grill` (round 1), launches `factory/bin/dashboard` on port `5190`
+   if not already running, and opens `http://localhost:5190/?job=<job-id>&tab=deliberation`.
+3. **Ensure the background watcher is running** so every browser click (**Send to Agent**,
+   **Explore deeper**, **Visual**, **Finalizar Grill → Spec**) is handled automatically:
+   - Check if `$JOBS_DIR/.watch-heartbeat` was modified within the last 15 seconds.
+   - If not, start `"$FACTORY_HOME/factory/bin/run" run --watch --dashboard` in the
+     background (as a detached/daemon process or background shell task so it keeps
+     processing Stage 1 Grill replies, Stage 2 Spec, and Stage 3 Factory → PRs).
+4. Reply to the user with **one short message** containing:
+   - The live browser URL (`http://localhost:5190/?job=<job-id>&tab=deliberation`)
+   - Confirmation that the background watcher is active and will automatically run
+     **Grill → `design.md` → Spec → Factory → PR(s)** as they answer in the UI.
 
-- **Start a new on-demand task** (creates `task.md`, runs pre-flight + `intake` → `grill`, starts dashboard on port 5190, and opens `http://localhost:5190/?job=<id>&tab=deliberation`):
-  - From inline text: `<run> start --title "<title>" --text "<task>" [--repo <path> ...]`
-  - From a file/doc: `<run> start --title "<title>" --file <path> [--repo <path> ...]`
-  - From stdin: `cat ticket.md | <run> start --title "<title>" --stdin [--repo <path> ...]`
-- **Watch dashboard events & advance local jobs:** `<run> run --watch --dashboard`
-- **Run active local jobs once:** `<run> run [<job-id>] [--profile fast|balanced|quality]`
-- **Launch dashboard standalone:** `<FACTORY_HOME>/factory/bin/dashboard --open` (optional `--detach`, `--lan`)
-- **Probe providers/models:** `<run> probe`
-- **Inspect jobs, PRs, and cost:** `<FACTORY_HOME>/factory/bin/job summary [<job-id>]`
-- **Finish or skip a parked grill (writes `design.md`):** `<FACTORY_HOME>/factory/bin/job finish-grill <job-id> [--skip]`
-- **Pass feedback or reject a waiting job:** pipe verbatim to `<run> feedback <job-id>` or `<run> reject <job-id>`.
+## 3. Other user intents
 
-The factory ends by pushing `factory/<job-id>` and opening ready-for-review PR(s)
-via `gh pr create` (with cross-links in multi-repo jobs). It never auto-merges
-to `main`.
+- **Status / summary:** run `"$FACTORY_HOME/factory/bin/job" summary` and report jobs, stages, PR URLs, and cost.
+- **Probe providers:** run `"$FACTORY_HOME/factory/bin/run" probe` and summarize available models.
+- **Feedback / reject from chat:** pipe the user's words to `"$FACTORY_HOME/factory/bin/run" feedback <job-id>` or `reject <job-id>`.
+- **Never auto-merge to `main`:** Stage 3 always ends by opening ready-for-review PR(s) via `gh pr create` (with cross-links in multi-repo jobs).
