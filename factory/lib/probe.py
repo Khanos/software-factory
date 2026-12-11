@@ -167,6 +167,20 @@ def probe_providers(
             }
             continue
 
+        auth_env_any = list(pcfg.get("auth_env_any", []))
+        auth_paths = list(pcfg.get("auth_paths", []))
+        if auth_env_any or auth_paths:
+            has_env = any(bool(env_map.get(var)) for var in auth_env_any)
+            has_path = any(Path(p).expanduser().exists() for p in auth_paths)
+            if not (has_env or has_path):
+                providers_result[name] = {
+                    "available": False,
+                    "reason": "auth_not_configured",
+                    "source": "local",
+                    "models": [],
+                }
+                continue
+
         auth_check = pcfg.get("auth_check")
         if auth_check:
             code, _, _ = run_cmd(list(auth_check), timeout)

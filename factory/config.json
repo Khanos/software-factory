@@ -12,6 +12,8 @@
     "claude": {
       "kind": "claude-cli",
       "binary": "claude",
+      "auth_env_any": ["ANTHROPIC_API_KEY"],
+      "auth_paths": ["~/.claude"],
       "supports_effort": true,
       "models": [
         "claude-opus-5-5",
@@ -22,6 +24,8 @@
     "codex": {
       "kind": "codex-cli",
       "binary": "codex",
+      "auth_env_any": ["OPENAI_API_KEY"],
+      "auth_paths": ["~/.codex"],
       "supports_effort": true,
       "models": [
         "gpt-5.4",
@@ -31,6 +35,8 @@
     "gemini": {
       "kind": "gemini-cli",
       "binary": "gemini",
+      "auth_env_any": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+      "auth_paths": ["~/.gemini"],
       "supports_effort": false,
       "models": [
         "gemini-2.5-pro",

@@ -218,7 +218,7 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
                 )
             report = validate_report("approver", checkpoint.read_text(encoding="utf-8"), CONFIG)
             if report.startswith("APPROVE\n") and not auto_merge:
-                report = "ESCALATE" + report.partition("\n")[2] + (
+                report = "ESCALATE\n" + report.partition("\n")[2] + (
                     "\n## Merge approval\nThe factory approver approved this change. "
                     "Merge the PR on GitHub to accept it (or re-run with `--auto-merge`).\n"
                 )

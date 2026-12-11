@@ -62,7 +62,7 @@ def validate_report(role: str, report: str, config: dict[str, Any]) -> str:
                 kv[k.strip().upper()] = v.strip()
         valid = (
             kv.get("DECISION") in {"ACCEPT", "NEEDS-INFO", "REJECT"}
-            and kv.get("COMPLEXITY") in risk_levels
+            and ("COMPLEXITY" not in kv or kv.get("COMPLEXITY") in risk_levels)
             and kv.get("RISK") in risk_levels
             and "SURFACES" in kv
             and all(s.strip() in surfaces for s in kv["SURFACES"].split(",") if s.strip())
@@ -173,6 +173,14 @@ def execute_stage(
 
     prompt = build_stage_prompt(repo, config, job, job_dir, role, output_file, body)
     candidate_dicts = [c.as_dict() for c in plan.candidates]
+    probe_snapshot = {
+        name: {
+            "available": bool(info.get("available")),
+            "source": info.get("source"),
+            "models": list(info.get("models", [])),
+        }
+        for name, info in availability.get("providers", {}).items()
+    }
     last_error = "no candidates executed"
 
     for idx, target in enumerate(plan.candidates):
@@ -208,6 +216,7 @@ def execute_stage(
             "model": target.model,
             "effort": target.effort,
             "effort_applied": invocation.effort_applied,
+            "probe_snapshot": probe_snapshot,
             "candidates": candidate_dicts,
             "attempt": idx + 1,
             "duration_ms": duration_ms,
@@ -231,6 +240,11 @@ def execute_stage(
                         "action": "fail_fast",
                     },
                 )
+                if log_fn:
+                    log_fn(
+                        f"{job['id']}: {role} failed on {target.provider}/{target.model} "
+                        f"({err_class}: {str(exc)[:120]}) → fail_fast"
+                    )
                 raise
 
             append_routing_event(job_dir, {**base_event, "status": "ok", "action": "completed"})
@@ -281,6 +295,11 @@ def execute_stage(
                 "action": "fail_fast",
             },
         )
+        if log_fn:
+            log_fn(
+                f"{job['id']}: {role} failed on {target.provider}/{target.model} "
+                f"({err_class}: {parsed.error_detail[:120]}) → fail_fast"
+            )
         raise FactoryError(f"{role} failed ({err_class}): {parsed.error_detail}")
 
     raise FactoryError(f"{role} exhausted all execution targets: {last_error}")

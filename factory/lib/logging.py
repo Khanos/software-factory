@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import fcntl
 import json
 from pathlib import Path
 from typing import Any
@@ -45,8 +46,12 @@ def append_routing_event(job_dir: Path, event: dict[str, Any]) -> None:
     path = job_dir / "routing.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
-        fh.flush()
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+            fh.flush()
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def read_routing_events(job_dir: Path) -> list[dict[str, Any]]:

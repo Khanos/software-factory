@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from factory.lib.logging import read_routing_events
-from factory.lib.orchestrator import FactoryError, execute_stage
+from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
 
 
 CONFIG = {
@@ -121,6 +121,12 @@ class TestOrchestratorExecution(unittest.TestCase):
             self.assertEqual(events[0]["action"], "fallback")
             self.assertEqual(events[1]["status"], "ok")
             self.assertEqual(events[1]["provider"], "codex")
+            self.assertIn("probe_snapshot", events[1])
+
+    def test_validate_report_accepts_legacy_intake_without_complexity(self):
+        legacy = "DECISION: ACCEPT\nRISK: medium\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- ok\n"
+        out = validate_report("intake", legacy, CONFIG)
+        self.assertTrue(out.startswith("DECISION: ACCEPT"))
 
     def test_invalid_report_fails_fast_without_fallback_or_circuit_trip(self):
         with tempfile.TemporaryDirectory() as tmp:

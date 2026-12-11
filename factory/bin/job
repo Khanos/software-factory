@@ -264,20 +264,25 @@ def routing_cost_usd(job_dir_path):
             unknown = True
         elif c is not None:
             total += float(c)
-    prices = CONFIG.get("codex", {}).get("prices_usd_per_mtok", {})
     for path in (job_dir_path / "codex-usage").glob("*.json"):
         entry = json.loads(path.read_text())
         usage = entry.get("usage")
-        price = prices.get(entry.get("model"))
-        if usage is None or price is None:
+        model = entry.get("model")
+        if not isinstance(usage, dict) or not model:
             unknown = True
             break
-        cached = usage.get("cached_input_tokens", 0)
-        total += (
-            (usage["input_tokens"] - cached) * price["input"]
-            + cached * price["cache_read"]
-            + usage["output_tokens"] * price["output"]
-        ) / 1e6
+        cached = int(usage.get("cached_input_tokens", 0) or 0)
+        normalized = {
+            "input_tokens": max(0, int(usage.get("input_tokens", 0) or 0) - cached),
+            "cache_read_tokens": cached,
+            "cache_write_tokens": 0,
+            "output_tokens": int(usage.get("output_tokens", 0) or 0),
+        }
+        c = estimate_cost_usd(CONFIG, model, normalized)
+        if c is None:
+            unknown = True
+            break
+        total += c
     return None if unknown else round(total, 2)
 
 
