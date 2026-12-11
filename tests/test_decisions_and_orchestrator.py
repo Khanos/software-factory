@@ -143,6 +143,19 @@ class TestDecisionsValidationAndPreWorktree(unittest.TestCase):
             self.assertEqual(target.tier, "frontier")
             self.assertEqual(seen_cwds, [REPO])
 
+    def test_shared_schema_and_skill_symlink(self):
+        schema_path = REPO / "factory" / "schema.json"
+        self.assertTrue(schema_path.is_file())
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        defs = schema.get("$defs") or {}
+        for key in ("job", "grill", "eventLine", "requestLine", "decisionCard"):
+            self.assertIn(key, defs)
+
+        claude_skill = REPO / ".claude" / "skills" / "factory" / "SKILL.md"
+        agent_skill = REPO / ".agents" / "skills" / "factory" / "SKILL.md"
+        self.assertTrue(claude_skill.is_symlink())
+        self.assertEqual(claude_skill.resolve(), agent_skill.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

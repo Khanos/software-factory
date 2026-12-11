@@ -77,6 +77,66 @@ def has_pending_events(jobs_dir: Path) -> bool:
     return False
 
 
+def read_pending_requests(jobs_dir: Path) -> tuple[int, list[dict[str, Any]]]:
+    """Read unhandled global requests (start/sync) from factory/jobs/requests.jsonl."""
+    cursor_path = jobs_dir / ".requests-handled"
+    handled = 0
+    if cursor_path.is_file():
+        try:
+            handled = int(cursor_path.read_text(encoding="utf-8").strip() or "0")
+        except ValueError:
+            handled = 0
+    req_path = jobs_dir / "requests.jsonl"
+    if not req_path.is_file():
+        return handled, []
+    pending: list[dict[str, Any]] = []
+    for raw in req_path.read_text(encoding="utf-8").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            ev = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if int(ev.get("seq", 0)) > handled:
+            pending.append(ev)
+    return handled, pending
+
+
+def has_pending_requests(jobs_dir: Path) -> bool:
+    _, pending = read_pending_requests(jobs_dir)
+    return bool(pending)
+
+
+def drain_global_requests(
+    jobs_dir: Path,
+    *,
+    create_issue_fn: Callable[[str, str, list[str]], Any],
+) -> dict[str, Any]:
+    """Drain global start/sync requests from factory/jobs/requests.jsonl."""
+    handled, pending = read_pending_requests(jobs_dir)
+    if not pending:
+        return {"sync_requested": False, "started": [], "handled": handled}
+    sync_requested = False
+    started: list[str] = []
+    for req in pending:
+        seq = int(req.get("seq", handled + 1))
+        rtype = req.get("type")
+        if rtype == "start":
+            title = str(req.get("title") or "").strip()
+            body = str(req.get("body") or "").strip()
+            labels = [str(l) for l in (req.get("labels") or ["factory", "factory:grill"]) if str(l).strip()]
+            if title:
+                create_issue_fn(title, body, labels)
+                started.append(title)
+                sync_requested = True
+        elif rtype == "sync":
+            sync_requested = True
+        handled = seq
+    _atomic_write_text(jobs_dir / ".requests-handled", f"{handled}\n")
+    return {"sync_requested": sync_requested, "started": started, "handled": handled}
+
+
 def _format_answer_text(q: dict[str, Any], action: dict[str, Any]) -> str:
     kind = action.get("kind")
     if kind == "text":

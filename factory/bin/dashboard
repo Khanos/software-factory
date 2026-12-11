@@ -80,7 +80,7 @@ function safeReportPath(jobDir, relPath) {
   const resolved = path.resolve(jobDir, decoded);
   const root = path.resolve(jobDir) + path.sep;
   if (!resolved.startsWith(root)) return null;
-  if (!resolved.endsWith(".md")) return null;
+  if (!resolved.endsWith(".md") && path.basename(resolved) !== "routing.jsonl") return null;
   return resolved;
 }
 
@@ -90,7 +90,7 @@ function listReports(jobDir) {
   for (const name of fs.readdirSync(jobDir).sort()) {
     const full = path.join(jobDir, name);
     const stat = fs.statSync(full);
-    if (stat.isFile() && name.endsWith(".md")) {
+    if (stat.isFile() && (name.endsWith(".md") || name === "routing.jsonl")) {
       out.push(name);
     } else if (stat.isDirectory() && name.startsWith("round-")) {
       for (const sub of fs.readdirSync(full).sort()) {
@@ -216,6 +216,48 @@ function startServer(opts) {
 
     if (req.method === "GET" && pathname === "/api/jobs") {
       return sendJson(res, 200, listJobs(opts.jobsDir));
+    }
+
+    if (req.method === "POST" && pathname === "/api/jobs/start") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      const title = typeof body?.title === "string" ? body.title.trim() : "";
+      if (!title) {
+        return sendJson(res, 400, { error: "title is required" });
+      }
+      const desc = typeof body?.body === "string" ? body.body.trim() : "";
+      const extraLabels = Array.isArray(body?.labels) ? body.labels.filter((l) => typeof l === "string" && l.trim()) : [];
+      const labels = Array.from(new Set(["factory", "factory:grill", ...extraLabels]));
+      fs.mkdirSync(opts.jobsDir, { recursive: true });
+      const reqPath = path.join(opts.jobsDir, "requests.jsonl");
+      const seq = nextEventSeq(reqPath);
+      const entry = {
+        type: "start",
+        seq,
+        at: new Date().toISOString(),
+        title,
+        body: desc,
+        labels,
+      };
+      fs.appendFileSync(reqPath, JSON.stringify(entry) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, seq, labels });
+    }
+
+    if (req.method === "POST" && pathname === "/api/sync") {
+      fs.mkdirSync(opts.jobsDir, { recursive: true });
+      const reqPath = path.join(opts.jobsDir, "requests.jsonl");
+      const seq = nextEventSeq(reqPath);
+      const entry = {
+        type: "sync",
+        seq,
+        at: new Date().toISOString(),
+      };
+      fs.appendFileSync(reqPath, JSON.stringify(entry) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, seq });
     }
 
     const match = pathname.match(/^\/api\/jobs\/([^/]+)(?:\/(.*))?$/);

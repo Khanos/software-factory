@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from factory.lib.events import drain_job_events
+from factory.lib.events import drain_global_requests, drain_job_events
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -134,6 +134,67 @@ class TestDashboardServerAndContract(unittest.TestCase):
                 status, _, jobs = self._http_json(f"{base}/api/jobs?t={ready['token']}")
                 self.assertEqual(status, 200)
                 self.assertEqual(jobs, [])
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
+    def test_start_grill_and_sync_endpoints_and_ui_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_dir = Path(tmp) / "jobs"
+            jobs_dir.mkdir(parents=True)
+            proc, ready = self._start_server(jobs_dir)
+            try:
+                base = ready["url"].rstrip("/")
+
+                # 1. GET / serves the 2-tab Grill-First dashboard
+                with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
+                    html = resp.read().decode("utf-8")
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("Deliberación", html)
+                    self.assertIn("Monitorización", html)
+                    self.assertIn("+ Iniciar Grill", html)
+                    self.assertIn('sandbox="allow-scripts"', html)
+
+                # 2. POST /api/jobs/start rejects empty title
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self._http_json(f"{base}/api/jobs/start", method="POST", body={"title": "   "})
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+
+                # 3. POST /api/jobs/start queues a start request with factory:grill
+                status, _, started = self._http_json(
+                    f"{base}/api/jobs/start",
+                    method="POST",
+                    body={"title": "Add OAuth login", "body": "Support GitHub OAuth"},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(started["seq"], 1)
+                self.assertIn("factory:grill", started["labels"])
+
+                # 4. POST /api/sync queues an on-demand sync request
+                status, _, synced = self._http_json(f"{base}/api/sync", method="POST", body={})
+                self.assertEqual(status, 200)
+                self.assertEqual(synced["seq"], 2)
+
+                # 5. Cross-runtime contract: Python drain_global_requests processes both
+                created_issues = []
+                res = drain_global_requests(
+                    jobs_dir,
+                    create_issue_fn=lambda title, body, labels: created_issues.append((title, body, labels)),
+                )
+                self.assertTrue(res["sync_requested"])
+                self.assertEqual(res["handled"], 2)
+                self.assertEqual(len(created_issues), 1)
+                self.assertEqual(created_issues[0][0], "Add OAuth login")
+                self.assertIn("factory:grill", created_issues[0][2])
+
+                # Second drain is a no-op
+                res2 = drain_global_requests(jobs_dir, create_issue_fn=lambda *a: None)
+                self.assertFalse(res2["sync_requested"])
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)

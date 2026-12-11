@@ -323,15 +323,124 @@
   .vis-frame { width: 100%; height: 68vh; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
   .explore-tbl { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0; }
   .explore-tbl th, .explore-tbl td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+
+  /* Global 2-tab header & Grill-First Deliberación layout */
+  .head-left { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .head-right { display: flex; align-items: center; gap: 12px; }
+  .main-tabs { display: flex; gap: 6px; }
+  .main-tab {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 14px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--muted);
+  }
+  .main-tab.on { background: var(--card-hover); border-color: var(--active); color: var(--text); }
+  .main-tab .badge {
+    margin-left: 6px; font-family: var(--mono); font-size: 11px;
+    background: var(--panel); padding: 1px 6px; border-radius: 10px; color: var(--active);
+  }
+  .delib-shell {
+    display: grid; grid-template-columns: 270px minmax(0, 1fr) 400px;
+    gap: 14px; padding: 16px 24px 28px; min-height: calc(100vh - 96px); align-items: start;
+  }
+  .delib-shell.right-collapsed { grid-template-columns: 270px minmax(0, 1fr) 44px; }
+  .inbox-pane, .center-pane, .side-pane {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden;
+  }
+  .pane-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 12px 14px; border-bottom: 1px solid var(--line);
+  }
+  .pane-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  .inbox-list { padding: 10px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 200px); overflow-y: auto; }
+  .inbox-item {
+    width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 11px; cursor: pointer;
+  }
+  .inbox-item:hover { background: var(--card-hover); }
+  .inbox-item.on { border-color: var(--active); background: color-mix(in srgb, var(--active) 8%, var(--card)); }
+  .inbox-meta { display: flex; align-items: center; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .inbox-title { font-size: 12.5px; font-weight: 500; line-height: 1.35; }
+  .start-form { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+  .start-form textarea {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 7px;
+    color: var(--text); padding: 6px 9px; font: inherit; font-size: 12px; resize: vertical; min-height: 60px;
+  }
+  .center-body { padding: 16px 18px 24px; max-height: calc(100vh - 210px); overflow-y: auto; }
+  .q-card.focused { border-color: var(--active); box-shadow: 0 0 0 1px color-mix(in srgb, var(--active) 45%, transparent); }
+  .rec-pill {
+    font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 4px;
+    background: color-mix(in srgb, var(--pass) 16%, transparent); color: var(--pass); margin-left: 6px;
+  }
+  .kbd-hint { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+  .side-pane.collapsed .side-content, .side-pane.collapsed .side-tabs { display: none; }
+  .side-pane.collapsed .pane-head { flex-direction: column; padding: 10px 6px; }
+  .side-content { padding: 12px 14px; max-height: calc(100vh - 180px); overflow-y: auto; }
+  .doc-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  @media (max-width: 1100px) {
+    .delib-shell, .delib-shell.right-collapsed { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>Software factory</h1>
-  <div class="status" id="status">connecting…</div>
+  <div class="head-left">
+    <h1>Software factory</h1>
+    <nav class="main-tabs" role="tablist" aria-label="Vistas principales">
+      <button class="main-tab on" data-main-tab="deliberation" role="tab" aria-selected="true">Deliberación<span class="badge" id="delib-count">0</span></button>
+      <button class="main-tab" data-main-tab="monitoring" role="tab" aria-selected="false">Monitorización<span class="badge" id="mon-count">0</span></button>
+    </nav>
+  </div>
+  <div class="head-right">
+    <button class="btn" id="btn-sync-gh" title="Sincronizar GitHub ahora">Sincronizar</button>
+    <div class="status" id="status">connecting…</div>
+  </div>
 </header>
 <div id="banner"></div>
-<main class="board" id="board"></main>
+
+<section id="view-deliberation" class="delib-shell">
+  <aside class="inbox-pane">
+    <div class="pane-head">
+      <h2>Inbox</h2>
+      <button class="btn primary" id="btn-toggle-start">+ Iniciar Grill</button>
+    </div>
+    <div id="start-grill-form" class="start-form" style="display:none">
+      <input class="t-in" id="start-title" placeholder="Título de la nueva tarea…">
+      <textarea id="start-body" placeholder="Contexto u objetivo (opcional)…"></textarea>
+      <div class="q-tools">
+        <button class="btn primary" id="btn-submit-start">Crear con factory:grill</button>
+        <button class="btn" id="btn-cancel-start">Cancelar</button>
+      </div>
+      <div class="kbd-hint" id="start-status"></div>
+    </div>
+    <div class="inbox-list" id="delib-inbox"></div>
+  </aside>
+
+  <section class="center-pane">
+    <div class="pane-head">
+      <div>
+        <h2 id="delib-job-title">Selecciona una tarea del Inbox</h2>
+        <div class="kbd-hint" id="delib-job-meta">Atajos: j/k navegar · Enter aceptar recomendada · e explorar · d posponer</div>
+      </div>
+      <div class="links" id="delib-job-links"></div>
+    </div>
+    <div class="center-body" id="delib-cards"></div>
+    <div class="action-bar" id="delib-actions" style="display:none"></div>
+  </section>
+
+  <aside class="side-pane" id="delib-side">
+    <div class="pane-head">
+      <div class="ws-tabs side-tabs" style="margin-top:0">
+        <button class="ws-tab on" data-side-tab="visual">Visual</button>
+        <button class="ws-tab" data-side-tab="docs">Docs</button>
+      </div>
+      <button class="btn" id="btn-toggle-side" title="Colapsar / expandir panel">»</button>
+    </div>
+    <div class="side-content" id="delib-side-visual"></div>
+    <div class="side-content" id="delib-side-docs" style="display:none"></div>
+  </aside>
+</section>
+
+<main class="board" id="board" style="display:none"></main>
 <footer>
   <span>/factory run</span>
   <span>/factory run &lt;n&gt;</span>
@@ -378,9 +487,17 @@ const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
 const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
 const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
 const AUTH_TOKEN = new URLSearchParams(location.search).get('t') || ''
+const DELIB_STAGES = new Set(['grill', 'needs-info', 'needs-human'])
 let useApi = false
+let mainTab = 'deliberation'
+let sideTab = 'visual'
+let sideCollapsed = false
+let selectedDelibJobId = null
+let selectedDelibDoc = 'intake.md'
+let focusedCardIdx = 0
 let wsTab = 'reports'
 let currentGrill = null
+let delibGrill = null
 const stagedAnswers = new Map() // qid -> { kind, option?, options?, text? }
 
 function apiUrl(p) {
@@ -539,6 +656,196 @@ async function render() {
     ? null
     : jobs.reduce((sum, j) => sum + Number(j.cost_usd), 0)
   $('totals').textContent = `${running} running · ${costDisplay(cost)}${cost == null ? '' : ' API-equivalent'}`
+  $('delib-count').textContent = String(jobs.filter((j) => DELIB_STAGES.has(j.stage)).length)
+  $('mon-count').textContent = String(jobs.length)
+}
+
+function setMainTab(tab) {
+  mainTab = tab
+  document.querySelectorAll('[data-main-tab]').forEach((b) => {
+    const on = b.dataset.mainTab === tab
+    b.classList.toggle('on', on)
+    b.setAttribute('aria-selected', on ? 'true' : 'false')
+  })
+  $('view-deliberation').style.display = tab === 'deliberation' ? '' : 'none'
+  $('board').style.display = tab === 'monitoring' ? '' : 'none'
+}
+
+function setSideTab(tab) {
+  sideTab = tab
+  document.querySelectorAll('[data-side-tab]').forEach((b) => b.classList.toggle('on', b.dataset.sideTab === tab))
+  $('delib-side-visual').style.display = tab === 'visual' ? '' : 'none'
+  $('delib-side-docs').style.display = tab === 'docs' ? '' : 'none'
+}
+
+function renderDelibCards(job, grill) {
+  const qs = grill?.questions || []
+  const working = grill?.agent?.status === 'working'
+  if (qs.length && focusedCardIdx >= qs.length) focusedCardIdx = qs.length - 1
+  if (focusedCardIdx < 0) focusedCardIdx = 0
+
+  const note = grill?.note ? `<p class="q-body">${inline(grill.note)}</p>` : ''
+  const cardsHtml = qs.map((q, idx) => {
+    const staged = stagedAnswers.get(q.id)
+    const curAns = staged || q.answer
+    const picked = new Set(curAns?.options || (curAns?.option ? [curAns.option] : []))
+    const recSet = new Set(q.rec?.options || (q.rec?.option ? [q.rec.option] : []))
+    const freeVal = curAns?.kind === 'text' ? (curAns.text || '') : ''
+    const optsHtml = (q.options || []).map((o) => {
+      const ratings = o.ratings
+        ? `<div class="ratings">${Object.entries(o.ratings).map(([k, v]) => `<span class="rate-${esc(v)}">${esc(k)}:${esc(v)}</span>`).join('')}</div>`
+        : ''
+      const recTag = recSet.has(o.k) ? '<span class="rec-pill">Recomendada</span>' : ''
+      return `<button class="opt-btn ${picked.has(o.k) ? 'picked' : ''} ${recSet.has(o.k) ? 'rec' : ''}" data-pick-q="${esc(q.id)}" data-pick-k="${esc(o.k)}" data-multi="${q.multi ? '1' : '0'}">
+        <strong>${esc(o.k)}.</strong> ${inline(o.text)}${recTag}${ratings}
+      </button>`
+    }).join('')
+    const exploreHtml = q.explore?.rows?.length
+      ? `<table class="explore-tbl"><tr><th>Opción</th><th>Pros</th><th>Contras</th></tr>${q.explore.rows.map((r) => `<tr><td>${esc(r.option)}</td><td>${esc((r.pros || []).join('; '))}</td><td>${esc((r.cons || []).join('; '))}</td></tr>`).join('')}</table>`
+      : ''
+    const threadHtml = (q.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
+    return `<div class="q-card ${idx === focusedCardIdx ? 'focused' : ''}" data-card-idx="${idx}" data-qid="${esc(q.id)}">
+      <div class="q-head">
+        <span class="q-id">${esc(q.id)} · ${esc(q.status || 'open')}</span>
+        ${q.level ? `<span class="q-lvl ${esc(q.level)}">${esc(q.level)}</span>` : ''}
+      </div>
+      <div class="q-title">${esc(q.title)}</div>
+      ${q.body ? `<p class="q-body">${inline(q.body)}</p>` : ''}
+      <div class="q-opts">${optsHtml}</div>
+      <div class="t-row" style="margin-bottom:8px">
+        <input class="t-in" data-free-q="${esc(q.id)}" value="${esc(freeVal)}" placeholder="Respuesta libre para ${esc(q.id)}…">
+      </div>
+      ${q.rec?.why ? `<div class="rec-box"><strong>Recomendación:</strong> ${inline(q.rec.why)}</div>` : ''}
+      ${exploreHtml}
+      <div class="q-tools">
+        <button class="btn" data-act-explore="${esc(q.id)}" ${working ? 'disabled' : ''}>Explorar más opciones</button>
+        <button class="btn" data-act-defer="${esc(q.id)}" ${working ? 'disabled' : ''}>Posponer</button>
+        ${(q.status === 'answered' || q.status === 'deferred') ? `<button class="btn" data-act-reopen="${esc(q.id)}" ${working ? 'disabled' : ''}>Reabrir</button>` : ''}
+      </div>
+      <div class="thread-box">
+        ${threadHtml}
+        <div class="t-row">
+          <input class="t-in" id="delib-thread-in-${esc(q.id)}" placeholder="Pregunta en el hilo de ${esc(q.id)}…">
+          <button class="btn" data-act-thread="${esc(q.id)}" data-thread-prefix="delib-thread-in-" ${working ? 'disabled' : ''}>Preguntar</button>
+        </div>
+      </div>
+    </div>`
+  }).join('') || '<p class="q-body">Sin tarjetas de decisión pendientes para este job todavía.</p>'
+
+  $('delib-cards').innerHTML = `${note}${working ? '<p class="q-body">El agente está trabajando…</p>' : ''}${cardsHtml}`
+
+  const actionsBar = $('delib-actions')
+  if (!useApi) {
+    actionsBar.style.display = 'none'
+    return
+  }
+  actionsBar.style.display = 'flex'
+  if (job.stage === 'grill') {
+    actionsBar.innerHTML = `
+      <button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>
+      <button class="btn" data-act-finish ${working ? 'disabled' : ''}>Finalizar Grill → Spec</button>
+      <button class="btn" data-act-skip ${working ? 'disabled' : ''}>Saltar a Spec</button>
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+  } else if (job.stage === 'needs-human') {
+    actionsBar.innerHTML = `
+      ${stagedAnswers.size ? `<button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>` : ''}
+      <input class="t-in" id="delib-feedback-in" placeholder="Feedback para otra ronda de build…">
+      <button class="btn primary" data-act-feedback data-feedback-id="delib-feedback-in" ${working ? 'disabled' : ''}>Enviar feedback</button>
+      <button class="btn" data-act-approve ${working ? 'disabled' : ''}>Aprobar y mergear</button>
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+  } else if (job.stage === 'needs-info') {
+    actionsBar.innerHTML = `
+      <button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Enviar respuestas (${stagedAnswers.size})</button>
+      <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Rechazar</button>`
+  } else {
+    actionsBar.style.display = 'none'
+  }
+}
+
+let lastDelibVisualKey = ''
+
+async function renderDelibSide(job, grill) {
+  const vis = grill?.visual
+  const drawing = Boolean(vis?.drawing)
+  const stale = Boolean(vis?.stale)
+  const hasFile = Boolean(job.grill_summary?.has_visual)
+  const ver = vis?.version || 0
+  const canVisualize = ['grill', 'spec', 'needs-human'].includes(job.stage)
+  const threadHtml = (vis?.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
+  const vKey = `${job.id}:${ver}:${hasFile}:${drawing}:${stale}:${canVisualize}:${threadHtml.length}`
+  if (vKey !== lastDelibVisualKey) {
+    lastDelibVisualKey = vKey
+    let srcdocAttr = ''
+    if (hasFile && useApi) {
+      try {
+        const html = await fetchText(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/visual?v=${ver}`))
+        srcdocAttr = ` srcdoc="${esc(html)}"`
+      } catch {}
+    }
+    $('delib-side-visual').innerHTML = `
+      <div class="vis-bar">
+        ${canVisualize ? `<button class="btn primary" data-act-visualize ${drawing ? 'disabled' : ''}>${hasFile ? 'Regenerar' : 'Visualizar'}</button>` : ''}
+        ${drawing ? '<span class="q-lvl check">dibujando…</span>' : ''}
+        ${stale ? '<span class="q-lvl careful">desactualizado</span>' : ''}
+        ${ver ? `<span class="q-id">v${ver}</span>` : ''}
+      </div>
+      ${hasFile && srcdocAttr ? `<iframe class="vis-frame" sandbox="allow-scripts"${srcdocAttr}></iframe>` : '<p class="q-body">Sin vista previa visual todavía.</p>'}
+      ${threadHtml ? `<div class="thread-box">${threadHtml}</div>` : ''}
+      ${useApi && canVisualize ? `<div class="t-row" style="margin-top:10px">
+        <input class="t-in" id="delib-vis-feedback-in" placeholder="Pedir cambio al visual…">
+        <button class="btn" data-act-vis-feedback data-vis-id="delib-vis-feedback-in">Enviar</button>
+      </div>` : ''}
+    `
+  }
+
+  const docNames = ['intake.md', 'grill-decisions.md', 'spec.md']
+  const available = new Set(job.reports || [])
+  const pills = docNames.map((name) => `<button class="btn ${selectedDelibDoc === name ? 'primary' : ''}" data-delib-doc="${esc(name)}" ${useApi && !available.has(name) ? 'disabled' : ''}>${esc(name)}</button>`).join('')
+  let docHtml = '<p class="q-body">Documento aún no generado.</p>'
+  if (!useApi || available.has(selectedDelibDoc)) {
+    try {
+      const url = useApi ? apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/report/${selectedDelibDoc}`) : `jobs/${job.id}/${selectedDelibDoc}`
+      docHtml = `<div class="md">${markdown(await fetchText(url))}</div>`
+    } catch {}
+  }
+  $('delib-side-docs').innerHTML = `<div class="doc-pills">${pills}</div>${docHtml}`
+}
+
+async function refreshDeliberation() {
+  const inboxJobs = jobs.filter((j) => DELIB_STAGES.has(j.stage))
+  if (!selectedDelibJobId || !inboxJobs.some((j) => j.id === selectedDelibJobId)) {
+    selectedDelibJobId = inboxJobs[0]?.id || null
+    stagedAnswers.clear()
+    focusedCardIdx = 0
+  }
+  $('delib-inbox').innerHTML = inboxJobs.map((j) => `
+    <button class="inbox-item ${j.id === selectedDelibJobId ? 'on' : ''}" data-delib-job="${esc(j.id)}">
+      <div class="inbox-meta"><span>#${esc(j.issue)} · ${esc(j.stage)}</span><span>${j.grill_summary?.open ? `${j.grill_summary.open} open` : ''}</span></div>
+      <div class="inbox-title">${esc(j.title)}</div>
+    </button>
+  `).join('') || '<p class="q-body" style="padding:8px">No hay tareas esperando deliberación. Usa <strong>+ Iniciar Grill</strong> para comenzar una.</p>'
+
+  const job = inboxJobs.find((j) => j.id === selectedDelibJobId)
+  if (!job) {
+    $('delib-job-title').textContent = 'Sin tareas en Deliberación'
+    $('delib-job-links').innerHTML = ''
+    $('delib-cards').innerHTML = '<p class="q-body">Las tareas en <code>grill</code>, <code>needs-info</code> o <code>needs-human</code> aparecerán aquí.</p>'
+    $('delib-actions').style.display = 'none'
+    $('delib-side-visual').innerHTML = '<p class="q-body">Selecciona una tarea.</p>'
+    $('delib-side-docs').innerHTML = '<p class="q-body">Selecciona una tarea.</p>'
+    return
+  }
+
+  $('delib-job-title').textContent = `#${job.issue} ${job.title}`
+  $('delib-job-links').innerHTML = links(job)
+  if (useApi) {
+    try {
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/grill`), { cache: 'no-store' })
+      if (res.ok) delibGrill = await res.json()
+    } catch {}
+  }
+  renderDelibCards(job, delibGrill)
+  await renderDelibSide(job, delibGrill)
 }
 
 async function poll() {
@@ -546,6 +853,7 @@ async function poll() {
   try {
     jobs = await loadJobs()
     await render()
+    await refreshDeliberation()
     if (openJobId) await refreshDrawer()
     status.className = 'status'
     status.innerHTML = `<span class="dot"></span>jobs/ · ${new Date().toLocaleTimeString()}`
@@ -843,8 +1151,82 @@ function closeDrawer() {
   document.body.classList.remove('open')
 }
 
+function activeActionJobId() {
+  return openJobId || selectedDelibJobId
+}
+
+document.addEventListener('input', (e) => {
+  const freeEl = e.target.closest('[data-free-q]')
+  if (!freeEl) return
+  const qid = freeEl.dataset.freeQ
+  const text = freeEl.value.trim()
+  if (text) stagedAnswers.set(qid, { kind: 'text', text })
+  else stagedAnswers.delete(qid)
+  const sendBtn = document.querySelector('#delib-actions [data-act-send]')
+  if (sendBtn) sendBtn.textContent = `Enviar respuestas (${stagedAnswers.size})`
+})
+
 document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) return
+  const mainTabEl = e.target.closest('[data-main-tab]')
+  if (mainTabEl) return setMainTab(mainTabEl.dataset.mainTab)
+  const sideTabEl = e.target.closest('[data-side-tab]')
+  if (sideTabEl) return setSideTab(sideTabEl.dataset.sideTab)
+  if (e.target.closest('#btn-toggle-side')) {
+    sideCollapsed = !sideCollapsed
+    $('view-deliberation').classList.toggle('right-collapsed', sideCollapsed)
+    $('delib-side').classList.toggle('collapsed', sideCollapsed)
+    $('btn-toggle-side').textContent = sideCollapsed ? '«' : '»'
+    return
+  }
+  if (e.target.closest('#btn-sync-gh')) {
+    if (useApi) await fetch(apiUrl('/api/sync'), { method: 'POST' })
+    return poll()
+  }
+  if (e.target.closest('#btn-toggle-start')) {
+    const f = $('start-grill-form')
+    f.style.display = f.style.display === 'none' ? 'flex' : 'none'
+    if (f.style.display === 'flex') $('start-title').focus()
+    return
+  }
+  if (e.target.closest('#btn-cancel-start')) {
+    $('start-grill-form').style.display = 'none'
+    return
+  }
+  if (e.target.closest('#btn-submit-start')) {
+    const title = $('start-title').value.trim()
+    const body = $('start-body').value.trim()
+    if (!title) return
+    const res = await fetch(apiUrl('/api/jobs/start'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, body, labels: ['factory', 'factory:grill'] }),
+    })
+    if (res.ok) {
+      $('start-title').value = ''
+      $('start-body').value = ''
+      $('start-status').textContent = 'Solicitud encolada (factory:grill).'
+      setTimeout(() => { $('start-grill-form').style.display = 'none'; $('start-status').textContent = '' }, 1200)
+      return poll()
+    }
+    return
+  }
+  const delibJobEl = e.target.closest('[data-delib-job]')
+  if (delibJobEl) {
+    selectedDelibJobId = delibJobEl.dataset.delibJob
+    stagedAnswers.clear()
+    focusedCardIdx = 0
+    lastDelibVisualKey = ''
+    return refreshDeliberation()
+  }
+  const delibDocEl = e.target.closest('[data-delib-doc]')
+  if (delibDocEl) {
+    selectedDelibDoc = delibDocEl.dataset.delibDoc
+    return refreshDeliberation()
+  }
+  const cardFocusEl = e.target.closest('[data-card-idx]')
+  if (cardFocusEl) focusedCardIdx = Number(cardFocusEl.dataset.cardIdx)
+
   const tabEl = e.target.closest('[data-ws-tab]')
   if (tabEl) return setWsTab(tabEl.dataset.wsTab)
   const pickEl = e.target.closest('[data-pick-q]')
@@ -859,57 +1241,66 @@ document.addEventListener('click', async (e) => {
     } else {
       stagedAnswers.set(qid, { kind: 'option', option: k })
     }
-    const job = jobs.find((j) => j.id === openJobId)
-    if (job) renderDecisionsPane(job, currentGrill)
+    if (openJobId) {
+      const job = jobs.find((j) => j.id === openJobId)
+      if (job) renderDecisionsPane(job, currentGrill)
+    } else if (selectedDelibJobId) {
+      const job = jobs.find((j) => j.id === selectedDelibJobId)
+      if (job) renderDelibCards(job, delibGrill)
+    }
     return
   }
-  if (openJobId && e.target.closest('[data-act-send]')) {
+  const targetJobId = activeActionJobId()
+  if (targetJobId && e.target.closest('[data-act-send]')) {
     const actions = [...stagedAnswers.entries()].map(([q, a]) => ({ q, type: 'answer', ...a }))
     if (!actions.length) return
     stagedAnswers.clear()
-    await postEvents(openJobId, actions)
+    await postEvents(targetJobId, actions)
     return poll()
   }
   const expEl = e.target.closest('[data-act-explore]')
-  if (openJobId && expEl) { await postEvents(openJobId, [{ q: expEl.dataset.actExplore, type: 'explore' }]); return poll() }
+  if (targetJobId && expEl) { await postEvents(targetJobId, [{ q: expEl.dataset.actExplore, type: 'explore' }]); return poll() }
   const defEl = e.target.closest('[data-act-defer]')
-  if (openJobId && defEl) { await postEvents(openJobId, [{ q: defEl.dataset.actDefer, type: 'defer' }]); return poll() }
+  if (targetJobId && defEl) { await postEvents(targetJobId, [{ q: defEl.dataset.actDefer, type: 'defer' }]); return poll() }
   const reoEl = e.target.closest('[data-act-reopen]')
-  if (openJobId && reoEl) { await postEvents(openJobId, [{ q: reoEl.dataset.actReopen, type: 'reopen' }]); return poll() }
+  if (targetJobId && reoEl) { await postEvents(targetJobId, [{ q: reoEl.dataset.actReopen, type: 'reopen' }]); return poll() }
   const thrEl = e.target.closest('[data-act-thread]')
-  if (openJobId && thrEl) {
+  if (targetJobId && thrEl) {
     const qid = thrEl.dataset.actThread
-    const input = $(`thread-in-${qid}`)
+    const prefix = thrEl.dataset.threadPrefix || 'thread-in-'
+    const input = $(`${prefix}${qid}`)
     const text = input?.value?.trim()
     if (!text) return
     input.value = ''
-    await postEvents(openJobId, [{ q: qid, type: 'thread', text }])
+    await postEvents(targetJobId, [{ q: qid, type: 'thread', text }])
     return poll()
   }
-  if (openJobId && e.target.closest('[data-act-finish]')) { await postEvents(openJobId, [{ type: 'finish' }]); return poll() }
-  if (openJobId && e.target.closest('[data-act-skip]')) { await postEvents(openJobId, [{ type: 'skip' }]); return poll() }
-  if (openJobId && e.target.closest('[data-act-approve]')) { await postEvents(openJobId, [{ type: 'approve' }]); return poll() }
-  if (openJobId && e.target.closest('[data-act-feedback]')) {
-    const input = $('human-feedback-in')
+  if (targetJobId && e.target.closest('[data-act-finish]')) { await postEvents(targetJobId, [{ type: 'finish' }]); return poll() }
+  if (targetJobId && e.target.closest('[data-act-skip]')) { await postEvents(targetJobId, [{ type: 'skip' }]); return poll() }
+  if (targetJobId && e.target.closest('[data-act-approve]')) { await postEvents(targetJobId, [{ type: 'approve' }]); return poll() }
+  const fbEl = e.target.closest('[data-act-feedback]')
+  if (targetJobId && fbEl) {
+    const input = $(fbEl.dataset.feedbackId || 'human-feedback-in')
     const text = input?.value?.trim()
     if (!text) return
     input.value = ''
-    await postEvents(openJobId, [{ type: 'feedback', text }])
+    await postEvents(targetJobId, [{ type: 'feedback', text }])
     return poll()
   }
-  if (openJobId && e.target.closest('[data-act-reject]')) {
+  if (targetJobId && e.target.closest('[data-act-reject]')) {
     const reason = prompt('Reason for rejecting this job?')
     if (!reason || !reason.trim()) return
-    await postEvents(openJobId, [{ type: 'reject', text: reason.trim() }])
+    await postEvents(targetJobId, [{ type: 'reject', text: reason.trim() }])
     return poll()
   }
-  if (openJobId && e.target.closest('[data-act-visualize]')) { await postEvents(openJobId, [{ type: 'visualize' }]); return poll() }
-  if (openJobId && e.target.closest('[data-act-vis-feedback]')) {
-    const input = $('vis-feedback-in')
+  if (targetJobId && e.target.closest('[data-act-visualize]')) { await postEvents(targetJobId, [{ type: 'visualize' }]); return poll() }
+  const visFbEl = e.target.closest('[data-act-vis-feedback]')
+  if (targetJobId && visFbEl) {
+    const input = $(visFbEl.dataset.visId || 'vis-feedback-in')
     const text = input?.value?.trim()
     if (!text) return
     input.value = ''
-    await postEvents(openJobId, [{ type: 'visual-feedback', text }])
+    await postEvents(targetJobId, [{ type: 'visual-feedback', text }])
     return poll()
   }
   const cardEl = e.target.closest('[data-job]')
@@ -923,10 +1314,48 @@ document.addEventListener('click', async (e) => {
   }
   if (e.target.closest('[data-close]')) closeDrawer()
 })
-document.addEventListener('keydown', (e) => {
+document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape') return closeDrawer()
+  const tag = e.target?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
   const cardEl = e.target.closest?.('[data-job]')
-  if (cardEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(cardEl.dataset.job) }
+  if (cardEl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return openDrawer(cardEl.dataset.job) }
+
+  if (mainTab === 'deliberation' && !openJobId && selectedDelibJobId && delibGrill?.questions?.length) {
+    const qs = delibGrill.questions
+    const job = jobs.find((j) => j.id === selectedDelibJobId)
+    if (e.key === 'j') {
+      e.preventDefault()
+      focusedCardIdx = Math.min(qs.length - 1, focusedCardIdx + 1)
+      if (job) renderDelibCards(job, delibGrill)
+      return
+    }
+    if (e.key === 'k') {
+      e.preventDefault()
+      focusedCardIdx = Math.max(0, focusedCardIdx - 1)
+      if (job) renderDelibCards(job, delibGrill)
+      return
+    }
+    const q = qs[focusedCardIdx]
+    if (!q) return
+    if (e.key === 'Enter' && q.rec) {
+      e.preventDefault()
+      if (q.multi && q.rec.options) stagedAnswers.set(q.id, { kind: 'accept', options: [...q.rec.options] })
+      else if (q.rec.option) stagedAnswers.set(q.id, { kind: 'accept', option: q.rec.option })
+      if (job) renderDelibCards(job, delibGrill)
+      return
+    }
+    if (e.key === 'e' && useApi) {
+      e.preventDefault()
+      await postEvents(selectedDelibJobId, [{ q: q.id, type: 'explore' }])
+      return poll()
+    }
+    if (e.key === 'd' && useApi) {
+      e.preventDefault()
+      await postEvents(selectedDelibJobId, [{ q: q.id, type: 'defer' }])
+      return poll()
+    }
+  }
 })
 
 // ---- Markdown (just enough for the factory's files) ---------------------

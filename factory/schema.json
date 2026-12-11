@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Khanos/software-factory/blob/main/factory/schema.json",
+  "title": "Software Factory Shared Runtime Contract",
+  "description": "Shared file contract between the Python factory spine (factory/bin/job, factory/bin/run, factory/lib/*) and the Node.js dashboard server (factory/bin/dashboard).",
+  "$defs": {
+    "stage": {
+      "type": "string",
+      "enum": [
+        "intake",
+        "needs-info",
+        "grill",
+        "spec",
+        "build",
+        "gate",
+        "review",
+        "approve",
+        "merging",
+        "needs-human",
+        "merged",
+        "rejected"
+      ]
+    },
+    "job": {
+      "title": "job.json",
+      "description": "Per-job master state owned exclusively by factory/bin/job at factory/jobs/<job-id>/job.json.",
+      "type": "object",
+      "required": ["id", "issue", "title", "stage", "round", "started"],
+      "properties": {
+        "id": { "type": "string" },
+        "issue": { "type": "integer" },
+        "title": { "type": "string" },
+        "issue_url": { "type": ["string", "null"] },
+        "issue_labels": { "type": "array", "items": { "type": "string" } },
+        "pr": { "type": ["integer", "null"] },
+        "pr_url": { "type": ["string", "null"] },
+        "branch": { "type": "string" },
+        "worktree": { "type": ["string", "null"] },
+        "stage": { "$ref": "#/$defs/stage" },
+        "round": { "type": "integer", "minimum": 0 },
+        "round_limit": { "type": "integer", "minimum": 1 },
+        "events_handled": { "type": "integer", "minimum": 0 },
+        "intake": { "type": ["object", "null"] },
+        "agents": { "type": ["object", "null"] },
+        "routing": { "type": "object" },
+        "gate": { "type": ["string", "null"] },
+        "reviews": { "type": "object" },
+        "cost_usd": { "type": ["number", "null"] },
+        "started": { "type": "string", "format": "date-time" },
+        "ended": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "decisionCard": {
+      "type": "object",
+      "required": ["id", "title", "rec"],
+      "properties": {
+        "id": { "type": "string" },
+        "round": { "type": "integer" },
+        "deps": { "type": "array", "items": { "type": "string" } },
+        "durable": { "type": "boolean" },
+        "multi": { "type": "boolean" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "level": { "type": "string", "enum": ["skim", "check", "careful", "yours"] },
+        "levelReason": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "answered", "deferred", "reopened"] },
+        "updated": { "type": "boolean" },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["k", "text"],
+            "properties": {
+              "k": { "type": "string" },
+              "text": { "type": "string" },
+              "ratings": {
+                "type": "object",
+                "additionalProperties": { "type": "string", "enum": ["good", "mixed", "poor", "na"] }
+              }
+            }
+          }
+        },
+        "rec": {
+          "type": "object",
+          "required": ["why"],
+          "properties": {
+            "option": { "type": "string" },
+            "options": { "type": "array", "items": { "type": "string" } },
+            "text": { "type": "string" },
+            "why": { "type": "string" }
+          }
+        },
+        "answer": {
+          "type": ["object", "null"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["accept", "option", "text"] },
+            "option": { "type": "string" },
+            "options": { "type": "array", "items": { "type": "string" } },
+            "text": { "type": "string" }
+          }
+        },
+        "explore": {
+          "type": ["object", "null"],
+          "properties": {
+            "at": { "type": "string", "format": "date-time" },
+            "rows": { "type": "array" }
+          }
+        },
+        "thread": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["who", "text"],
+            "properties": {
+              "who": { "type": "string", "enum": ["user", "agent"] },
+              "text": { "type": "string" },
+              "at": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      }
+    },
+    "grill": {
+      "title": "grill.json",
+      "description": "Interactive decision cards, glossary terms, and async visual state at factory/jobs/<job-id>/grill.json.",
+      "type": "object",
+      "required": ["agent", "questions"],
+      "properties": {
+        "agent": {
+          "type": "object",
+          "required": ["status", "handled"],
+          "properties": {
+            "status": { "type": "string", "enum": ["waiting", "working"] },
+            "since": { "type": "string", "format": "date-time" },
+            "handled": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "note": { "type": ["string", "null"] },
+        "terms": { "type": "array" },
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/decisionCard" } },
+        "visual": {
+          "type": ["object", "null"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["prototype", "diagram"] },
+            "version": { "type": "integer", "minimum": 0 },
+            "at": { "type": "string", "format": "date-time" },
+            "note": { "type": "string" },
+            "stale": { "type": "boolean" },
+            "drawing": { "type": ["object", "boolean", "null"] },
+            "queued": { "type": "array", "items": { "type": "string" } },
+            "thread": { "type": "array" }
+          }
+        },
+        "superseded": { "type": "array" },
+        "done": { "type": "boolean" },
+        "skipped": { "type": "boolean" }
+      }
+    },
+    "eventLine": {
+      "title": "events.jsonl line",
+      "description": "Append-only browser submission owned by factory/bin/dashboard at factory/jobs/<job-id>/events.jsonl.",
+      "type": "object",
+      "required": ["type", "seq", "at", "job", "actions"],
+      "properties": {
+        "type": { "const": "send" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "at": { "type": "string", "format": "date-time" },
+        "job": { "type": "string" },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "answer",
+                  "defer",
+                  "reopen",
+                  "explore",
+                  "thread",
+                  "visualize",
+                  "visual-feedback",
+                  "finish",
+                  "skip",
+                  "feedback",
+                  "approve",
+                  "reject"
+                ]
+              },
+              "q": { "type": "string" },
+              "kind": { "type": "string", "enum": ["accept", "option", "text"] },
+              "option": { "type": "string" },
+              "options": { "type": "array", "items": { "type": "string" } },
+              "text": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "requestLine": {
+      "title": "requests.jsonl line",
+      "description": "Global dashboard requests owned by factory/bin/dashboard at factory/jobs/requests.jsonl (start new grill or on-demand GitHub sync).",
+      "type": "object",
+      "required": ["type", "seq", "at"],
+      "properties": {
+        "type": { "type": "string", "enum": ["start", "sync"] },
+        "seq": { "type": "integer", "minimum": 1 },
+        "at": { "type": "string", "format": "date-time" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "labels": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}
