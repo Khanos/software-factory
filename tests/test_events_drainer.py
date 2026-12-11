@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from factory.lib.events import drain_job_events
+from factory.lib.events import drain_job_events, has_pending_events
 
 
 class TestEventsDrainer(unittest.TestCase):
@@ -232,6 +232,84 @@ class TestEventsDrainer(unittest.TestCase):
             self.assertEqual(len(cmd_calls), 1)
             self.assertEqual(cmd_calls[0][0], ("feedback", "005-nh"))
             self.assertIn("Q1", cmd_calls[0][1]["stdin"])
+
+    def test_async_visual_draw_returns_immediately_and_drains_queued_feedback(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "006-async"
+            job_dir.mkdir()
+            grill_state = {
+                "agent": {"status": "waiting", "handled": 0},
+                "terms": [],
+                "visual": None,
+                "questions": [],
+                "superseded": [],
+            }
+            (job_dir / "grill.json").write_text(json.dumps(grill_state), encoding="utf-8")
+            self._write_events(
+                job_dir,
+                [{"type": "send", "seq": 1, "at": "2026-12-11T10:10:00Z", "actions": [{"type": "visualize"}]}],
+            )
+            started = threading.Event()
+            release = threading.Event()
+            draw_calls = []
+
+            def fake_run_role(role, output_file, extra_context=None):
+                draw_calls.append((role, extra_context))
+                if len(draw_calls) == 1:
+                    started.set()
+                    release.wait(timeout=5)
+                v = len(draw_calls)
+                return f"# Visual v{v}\n\n## Summary\n- v{v}\n\n```html visual\n<!doctype html><html><body>v{v}</body></html>\n```\n"
+
+            job = {"id": "006-async", "stage": "grill", "events_handled": 0}
+            threads = []
+            drain_job_events(
+                job,
+                job_dir,
+                run_role_fn=fake_run_role,
+                job_cmd_fn=lambda *a, **kw: "",
+                async_visual=True,
+                visual_threads=threads,
+            )
+            # Returned immediately while draw #1 is still running!
+            self.assertTrue(started.wait(timeout=3))
+            mid_state = json.loads((job_dir / "grill.json").read_text(encoding="utf-8"))
+            self.assertIsNotNone(mid_state["visual"]["drawing"])
+            self.assertEqual(mid_state["agent"]["handled"], 1)
+
+            # While draw #1 is in flight, a second visual-feedback event arrives and queues cleanly
+            with (job_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "send", "seq": 2, "at": "2026-12-11T10:10:05Z", "actions": [{"type": "visual-feedback", "text": "Darker header"}]}) + "\n")
+            drain_job_events(job, job_dir, run_role_fn=fake_run_role, job_cmd_fn=lambda *a, **kw: "", async_visual=True, visual_threads=threads)
+            queued_state = json.loads((job_dir / "grill.json").read_text(encoding="utf-8"))
+            self.assertEqual(queued_state["visual"]["queued"], ["Darker header"])
+
+            # Release draw #1 -> it should finish v1 and automatically drain the queued feedback as v2!
+            release.set()
+            for t in threads:
+                t.join(timeout=5)
+
+            final_state = json.loads((job_dir / "grill.json").read_text(encoding="utf-8"))
+            self.assertIsNone(final_state["visual"]["drawing"])
+            self.assertEqual(final_state["visual"]["queued"], [])
+            self.assertEqual(final_state["visual"]["version"], 2)
+            self.assertEqual(len(draw_calls), 2)
+            self.assertEqual(draw_calls[1][1]["notes"], ["Darker header"])
+            self.assertIn("v2", (job_dir / "visual.html").read_text(encoding="utf-8"))
+
+    def test_has_pending_events_detects_unhandled_local_events_without_gh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_dir = Path(tmp) / "jobs"
+            job_dir = jobs_dir / "007-watch"
+            job_dir.mkdir(parents=True)
+            (job_dir / "job.json").write_text(json.dumps({"id": "007-watch", "events_handled": 0}), encoding="utf-8")
+            self.assertFalse(has_pending_events(jobs_dir))
+            self._write_events(job_dir, [{"type": "send", "seq": 1, "actions": [{"type": "skip"}]}])
+            self.assertTrue(has_pending_events(jobs_dir))
+            (job_dir / "job.json").write_text(json.dumps({"id": "007-watch", "events_handled": 1}), encoding="utf-8")
+            self.assertFalse(has_pending_events(jobs_dir))
 
 
 if __name__ == "__main__":

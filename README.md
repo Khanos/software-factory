@@ -101,13 +101,16 @@ Factories**. You can get a copy through [the ZazenCodes newsletter](https://zaze
     reviewer-ui.md            haiku    only when intake flags `ui`
     approver.md               opus     APPROVE or ESCALATE
 factory/
-  config.json                 concurrency, rounds, labels, routing, protected paths, prices
+  config.json                 concurrency, rounds, labels, multi-provider routing, protected paths, prices
   checks.sh                   your repo's checks (the installer fills it in)
+  agents/                     provider-agnostic agent prompts (intake, grill, visualizer, explore, spec-writer, builder, reviewers, approver)
+  lib/                        shared Python orchestration, routing, probing, decisions, and event draining
+  bin/run                     unified multi-provider orchestrator (`run`, `--watch`, `--dashboard`, `probe`, `feedback`, `reject`)
+  bin/dashboard               interactive local Node.js dashboard server (`--open`, `--detach`, `--lan`)
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
   bin/route                   risk + surfaces → the job's reviewers and models
-  bin/codex-run               Codex runner and queue entry point
-  dashboard.html              the board
+  dashboard.html              the interactive board (Decisions, Visual, and Reports workspace)
 examples/jobs/                finished jobs from a real run
 INSTALL.md                    instructions for the installing agent
 DESIGN.md                     how it works and why
@@ -117,15 +120,26 @@ DESIGN.md                     how it works and why
 
 ## Dashboard
 
+Start the interactive local dashboard (Node.js stdlib, loopback-only by default; pass `--lan` for tokenized LAN access):
+
 ```bash
-cd factory && python3 -m http.server
+factory/bin/dashboard --open
 ```
 
-Open <http://localhost:8000/dashboard.html>. Each job is a card with its issue
-and PR, a row of gate and review chips per round, its risk, cost and
-time. Click a card to read every file the job wrote; each one opens with a
-short summary of what happened in that step. To see the example
-jobs, copy `examples/jobs/` to `factory/jobs/` first.
+Or run the factory in live watch mode with the dashboard attached:
+
+```bash
+factory/bin/run run --watch --dashboard
+```
+
+Each job is a card on the 8-column board (`Intake`, `Grill`, `Spec`, `Build`,
+`Review`, `Approve`, `Needs human`, `Done`) with its issue, PR, routing badge,
+gate/review chips, risk, cost, and time. Click any card to open the job
+workspace with **Decisions** (structured option cards, `Explore`, threads,
+batch Send, `Finish grill` / `Skip to spec`, feedback, approve/merge, reject),
+**Visual** (on-demand sandboxed `visual.html` preview + feedback), and
+**Reports** (every Markdown file and `routing.jsonl` timeline). To preview the
+example jobs, copy `examples/jobs/` to `factory/jobs/` first.
 
 Cost is an API-equivalent estimate. The factory reads Claude Code transcripts
 and records Codex token usage per role under each job's `codex-usage/` folder.

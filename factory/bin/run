@@ -21,7 +21,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from factory.lib.decisions import should_grill
-from factory.lib.events import drain_job_events, read_pending_events
+from factory.lib.events import drain_job_events, has_pending_events, read_pending_events
 from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
 from factory.lib.probe import probe_providers
 
@@ -261,7 +261,7 @@ def queue():
         yield action, int(issue), job_id, stage, note
 
 
-def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]) -> int:
+def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]], *, async_visual: bool = False) -> int:
     """Drain pending dashboard events.jsonl across all jobs."""
     if not JOBS.is_dir():
         return 0
@@ -285,13 +285,13 @@ def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]
         def _job_cmd(subcmd: str, *cmd_args: str, stdin: str | None = None):
             return factory("job", subcmd, *cmd_args, stdin=stdin)
 
-        drain_job_events(job, folder, run_role_fn=_run_role, job_cmd_fn=_job_cmd)
+        drain_job_events(job, folder, run_role_fn=_run_role, job_cmd_fn=_job_cmd, async_visual=async_visual)
         factory("job", "sync", job["id"])
         drained += 1
     return drained
 
 
-def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
+def run_queue(issue: int | None, auto_merge: bool, profile: str, *, async_visual: bool = False) -> bool:
     availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
     avail_summary = ", ".join(
         f"{name}({len(info['models'])})"
@@ -307,7 +307,7 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
     unhealthy: set[tuple[str, str]] = set()
     # Reconcile merged PRs / GitHub state first so stale dashboard events are marked superseded.
     list(queue())
-    drain_all_events(availability, profile, unhealthy)
+    drain_all_events(availability, profile, unhealthy, async_visual=async_visual)
     concurrency = int(CONFIG.get("concurrency", 1))
     if concurrency < 1:
         raise FactoryError("concurrency must be at least one")
@@ -354,6 +354,7 @@ def main() -> int:
     run.add_argument("issue", nargs="?", type=int)
     run.add_argument("--auto-merge", action="store_true", help="allow the factory to merge approved PRs")
     run.add_argument("--watch", action="store_true", help="keep watching for dashboard events.jsonl and queue updates")
+    run.add_argument("--poll-interval", type=float, default=30.0, help="seconds between GitHub queue polls in --watch mode (default: 30)")
     run.add_argument("--dashboard", action="store_true", help="launch the local Node.js dashboard server alongside run")
     run.add_argument(
         "--profile",
@@ -379,19 +380,24 @@ def main() -> int:
             if res.stdout.strip():
                 print(res.stdout.strip(), flush=True)
 
-    def _run_once() -> int:
+    def _run_once(*, async_visual: bool = False) -> int:
         with run_lock():
             if not shutil.which("gh"):
                 raise FactoryError("gh must be on PATH")
             if Path(git(REPO, "rev-parse", "--show-toplevel").strip()).resolve() != REPO:
                 raise FactoryError("install the factory at the target Git checkout's root")
             git(REPO, "remote", "get-url", "origin")
-            return int(run_queue(args.issue, args.auto_merge, args.profile))
+            return int(run_queue(args.issue, args.auto_merge, args.profile, async_visual=async_visual))
 
     if args.action == "run" and args.watch:
+        poll_interval = max(2.0, float(args.poll_interval))
+        last_gh_poll = 0.0
         try:
             while True:
-                _run_once()
+                now_mono = time.monotonic()
+                if last_gh_poll == 0.0 or has_pending_events(JOBS) or (now_mono - last_gh_poll) >= poll_interval:
+                    _run_once(async_visual=True)
+                    last_gh_poll = time.monotonic()
                 time.sleep(2.0)
         except KeyboardInterrupt:
             return 0

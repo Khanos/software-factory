@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import json
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
 from factory.lib.decisions import (
@@ -28,6 +31,17 @@ def _atomic_write_text(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+@contextmanager
+def _grill_lock(job_dir: Path):
+    lock_path = job_dir / ".grill.lock"
+    with lock_path.open("a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def read_pending_events(job_dir: Path, handled_seq: int) -> list[dict[str, Any]]:
     path = job_dir / "events.jsonl"
     if not path.exists():
@@ -44,6 +58,23 @@ def read_pending_events(job_dir: Path, handled_seq: int) -> list[dict[str, Any]]
         if int(ev.get("seq", 0)) > handled_seq:
             pending.append(ev)
     return pending
+
+
+def has_pending_events(jobs_dir: Path) -> bool:
+    """Fast local check for any job with undrained events.jsonl entries (zero GitHub calls)."""
+    if not jobs_dir.is_dir():
+        return False
+    for folder in jobs_dir.iterdir():
+        job_file = folder / "job.json"
+        if not job_file.is_file() or not (folder / "events.jsonl").is_file():
+            continue
+        try:
+            handled = int(json.loads(job_file.read_text(encoding="utf-8")).get("events_handled") or 0)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if read_pending_events(folder, handled):
+            return True
+    return False
 
 
 def _format_answer_text(q: dict[str, Any], action: dict[str, Any]) -> str:
@@ -73,31 +104,42 @@ def _is_action_valid_for_stage(stage: str, action_type: str) -> bool:
 
 def _run_visual_draw(
     job_dir: Path,
-    state: dict[str, Any],
     seq: int,
     notes: list[str],
     run_role_fn: Callable[..., str],
 ) -> None:
-    visual = state.get("visual") or default_visual_state()
-    state["visual"] = visual
-    visual["stale"] = False
-    visual["drawing"] = {"seq": seq, "since": _now()}
-    save_grill_state(job_dir, state)
+    """Execute visualizer and atomically publish visual.html, draining any queued visual notes."""
+    current_notes = list(notes)
+    while True:
+        try:
+            report = run_role_fn("visualizer", "visual.md", extra_context={"notes": current_notes})
+            html = extract_visual_html(report)
+        except Exception:
+            html = None
 
-    report = run_role_fn("visualizer", "visual.md", extra_context={"notes": notes})
-    html = extract_visual_html(report)
-    if html:
-        _atomic_write_text(job_dir / "visual.html", html + "\n")
-        visual["version"] = int(visual.get("version") or 0) + 1
-        visual["at"] = _now()
-        visual["note"] = f"v{visual['version']}: updated"
-    visual["drawing"] = None
-    queued = list(visual.get("queued") or [])
-    visual["queued"] = []
-    save_grill_state(job_dir, state)
+        next_notes: list[str] = []
+        with _grill_lock(job_dir):
+            state = load_grill_state(job_dir)
+            visual = state.get("visual") or default_visual_state()
+            state["visual"] = visual
+            if html:
+                _atomic_write_text(job_dir / "visual.html", html + "\n")
+                visual["version"] = int(visual.get("version") or 0) + 1
+                visual["at"] = _now()
+                visual["note"] = f"v{visual['version']}: updated"
+            queued = list(visual.get("queued") or [])
+            if queued:
+                visual["queued"] = []
+                visual["stale"] = False
+                visual["drawing"] = {"seq": seq, "since": _now()}
+                next_notes = queued
+            else:
+                visual["drawing"] = None
+            save_grill_state(job_dir, state)
 
-    if queued:
-        _run_visual_draw(job_dir, state, seq, queued, run_role_fn)
+        if not next_notes:
+            break
+        current_notes = next_notes
 
 
 def drain_job_events(
@@ -106,6 +148,8 @@ def drain_job_events(
     *,
     run_role_fn: Callable[..., str],
     job_cmd_fn: Callable[..., Any],
+    async_visual: bool = False,
+    visual_threads: list[threading.Thread] | None = None,
 ) -> dict[str, Any]:
     """Drain pending events from factory/jobs/<job-id>/events.jsonl and update grill.json/job state."""
     handled = int(job.get("events_handled") or 0)
@@ -113,9 +157,12 @@ def drain_job_events(
     if not pending:
         return job
 
-    state = load_grill_state(job_dir)
-    state["agent"] = {"status": "working", "since": _now(), "handled": handled}
-    save_grill_state(job_dir, state)
+    with _grill_lock(job_dir):
+        state = load_grill_state(job_dir)
+        state["agent"] = {"status": "working", "since": _now(), "handled": handled}
+        save_grill_state(job_dir, state)
+
+    pending_visual_draws: list[tuple[int, list[str]]] = []
 
     for ev in pending:
         seq = int(ev.get("seq", handled + 1))
@@ -126,11 +173,17 @@ def drain_job_events(
         # Check for dual-channel staleness before applying
         invalid = [a for a in actions if not _is_action_valid_for_stage(stage, a.get("type", ""))]
         if invalid and len(invalid) == len(actions):
-            state.setdefault("superseded", []).append(
-                {"seq": seq, "at": at, "stage": stage, "reason": f"job already in stage '{stage}'"}
-            )
+            with _grill_lock(job_dir):
+                state = load_grill_state(job_dir)
+                state.setdefault("superseded", []).append(
+                    {"seq": seq, "at": at, "stage": stage, "reason": f"job already in stage '{stage}'"}
+                )
+                save_grill_state(job_dir, state)
             handled = seq
             continue
+
+        with _grill_lock(job_dir):
+            state = load_grill_state(job_dir)
 
         q_by_id = {q["id"]: q for q in state.get("questions") or []}
         grill_answered = False
@@ -200,10 +253,12 @@ def drain_job_events(
                         visual.setdefault("thread", []).append({"who": "user", "text": note_text, "at": at})
                 else:
                     requested_visual = True
+                    if visual is None:
+                        state["visual"] = default_visual_state()
+                    state["visual"]["stale"] = False
+                    state["visual"]["drawing"] = {"seq": seq, "since": _now()}
                     if note_text:
                         visual_request_notes.append(note_text)
-                        if visual is None:
-                            state["visual"] = default_visual_state()
                         state["visual"].setdefault("thread", []).append({"who": "user", "text": note_text, "at": at})
 
             elif atype == "finish":
@@ -245,18 +300,34 @@ def drain_job_events(
             job["stage"] = stage
 
         if grill_answered and stage == "grill":
-            save_grill_state(job_dir, state)
+            with _grill_lock(job_dir):
+                save_grill_state(job_dir, state)
             report = run_role_fn("grill", "grill.md", extra_context={"seq": seq})
             payload = extract_decisions_block(report)
             if payload:
                 merge_decisions_into_grill(state, payload)
 
+        with _grill_lock(job_dir):
+            save_grill_state(job_dir, state)
+
         if requested_visual:
-            _run_visual_draw(job_dir, state, seq, visual_request_notes, run_role_fn)
+            pending_visual_draws.append((seq, visual_request_notes))
 
         handled = seq
 
-    state["agent"] = {"status": "waiting", "since": _now(), "handled": handled}
-    save_grill_state(job_dir, state)
+    with _grill_lock(job_dir):
+        state = load_grill_state(job_dir)
+        state["agent"] = {"status": "waiting", "since": _now(), "handled": handled}
+        save_grill_state(job_dir, state)
     job["events_handled"] = handled
+
+    for seq, notes in pending_visual_draws:
+        if async_visual:
+            t = threading.Thread(target=_run_visual_draw, args=(job_dir, seq, notes, run_role_fn), daemon=True)
+            t.start()
+            if visual_threads is not None:
+                visual_threads.append(t)
+        else:
+            _run_visual_draw(job_dir, seq, notes, run_role_fn)
+
     return job

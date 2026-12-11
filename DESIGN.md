@@ -43,20 +43,31 @@ unless automatic merging is enabled for the run.
 ## Pipeline
 
 ```
-intake (fable)     → ACCEPT (scope possibly changed) | NEEDS-INFO | REJECT, posted as an issue comment
+intake             → ACCEPT (scope possibly changed) | NEEDS-INFO | REJECT, posted as an issue comment
 route (script)     → reviewers + models from risk/surfaces via config.json
+grill (optional)   → interactive pre-spec design grill (high risk/complexity or `factory:grill` label) → grill-decisions.md
 worktree           → factory/<job-id> from origin/main
-spec-writer (opus) → spec.md
+spec-writer        → spec.md (reads intake.md + grill-decisions.md)
 builder            → commits; first round pushes + opens draft PR "Closes #<n>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers (max rounds)
-approver (opus)    → APPROVE: sync origin/main, gate, gh pr merge
+approver           → APPROVE: sync origin/main, gate, gh pr merge
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
-`stage` in `job.json` is one of `intake`, `needs-info`, `spec`, `build`,
+`stage` in `job.json` is one of `intake`, `needs-info`, `grill`, `spec`, `build`,
 `gate`, `review`, `approve`, `merging`, `needs-human`, `merged`, `rejected`.
 The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
+
+### Interactive Dashboard & Two-File Event Loop
+
+`factory/bin/dashboard` (plain Node.js, loopback-only by default, opt-in `--lan` with `?t=` token)
+serves `factory/dashboard.html` and appends browser submissions to per-job `factory/jobs/<job-id>/events.jsonl`
+without ever mutating `job.json`. `factory/bin/run --watch --dashboard` drains pending events
+through `factory/bin/job` (preserving the single-writer invariant) and supports structured decision
+cards (`intake`, `grill`, `approver`), fast `explore`/thread replies, and asynchronous on-demand
+`visual.html` previews rendered inside a sandboxed `srcdoc` iframe with strict CSP. See
+[docs/grill-ui-integration-design.md](docs/grill-ui-integration-design.md) for the full spec.
 
 ## Decisions
 

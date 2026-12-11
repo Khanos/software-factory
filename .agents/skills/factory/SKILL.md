@@ -10,12 +10,14 @@ multi-provider orchestrator) and report its outcome. The factory can push
 branches, post comments, and open PRs.
 
 - Run a requested issue: `factory/bin/run run <issue>` (optional `--profile fast|balanced|quality`).
-- Drain the queue: `factory/bin/run run`.
+- Drain the queue: `factory/bin/run run` (add `--watch --dashboard` for live browser interaction via `factory/bin/dashboard`).
+- Launch the interactive dashboard standalone: `factory/bin/dashboard --open` (optional `--detach`, `--lan`).
 - Probe runtime provider/model availability: `factory/bin/run probe`.
 - Inspect local jobs, providers, and cost: `factory/bin/job summary [<issue>]`.
+- Finish or skip a parked `grill` job: `factory/bin/job finish-grill <issue> [--skip]`.
 - Pass user feedback on an escalated job: pipe verbatim to
   `factory/bin/run feedback <issue>`, then run that issue when requested.
-- Reject a waiting job: pipe the user's reason verbatim to
+- Reject a waiting job (`needs-info`, `grill`, or `needs-human`): pipe the user's reason verbatim to
   `factory/bin/run reject <issue>`.
 
 The factory defaults to handing approved PRs to a human. Pass `--auto-merge` on
