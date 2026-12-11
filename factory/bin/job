@@ -30,6 +30,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from factory.lib.logging import estimate_cost_usd, read_routing_events, summarize_routing
+
 FACTORY = REPO / "factory"
 JOBS = FACTORY / "jobs"
 BIN = FACTORY / "bin"
@@ -243,60 +248,37 @@ def label(kind, number, add=None, remove=None):
     gh(*args)
 
 
-# ---- Cost from Claude Code transcripts -------------------------------------
+# ---- Cost from routing.jsonl and legacy codex-usage/ -----------------------
 
 
-def transcripts_dir():
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
-    return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(REPO))
-
-
-def prompt_text(line):
-    content = json.loads(line)["message"]["content"]
-    if isinstance(content, str):
-        return content
-    return " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-
-
-def cost_usd(job):
-    """API-equivalent cost of every subagent whose prompt names this job's folder.
-
-    Claude Code writes each subagent's messages, with model and token usage, to
-    <config>/projects/<project>/<session>/subagents/agent-<id>.jsonl. Every
-    factory prompt starts with `Job folder: <path>`, which ties a transcript to
-    its job across sessions.
-    """
-    needle = f"Job folder: {job_dir(job['id'])}/"
-    prices = CONFIG["prices_usd_per_mtok"]
+def routing_cost_usd(job_dir_path):
+    """Total API-equivalent cost from routing.jsonl and legacy codex-usage/."""
     total = 0.0
-    for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
-        with path.open() as f:
-            first = f.readline()
-            if not first or needle not in prompt_text(first):
-                continue
-            usage_by_message = {}
-            for line in f:
-                entry = json.loads(line)
-                msg = entry.get("message")
-                if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
-                    usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
-        for model, u in usage_by_message.values():
-            tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
-                      + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0))
-            if tokens == 0:
-                continue
-            if model not in prices:
-                die(f"no price for model {model} in factory/config.json prices_usd_per_mtok")
-            p = prices[model]
-            split = u.get("cache_creation") or {}
-            write_1h = split.get("ephemeral_1h_input_tokens", 0)
-            write_5m = u.get("cache_creation_input_tokens", 0) - write_1h
-            total += (u.get("input_tokens", 0) * p["input"]
-                      + u.get("output_tokens", 0) * p["output"]
-                      + write_5m * p["cache_write_5m"]
-                      + write_1h * p["cache_write_1h"]
-                      + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
-    return round(total, 2)
+    unknown = False
+    events = read_routing_events(job_dir_path)
+    for ev in events:
+        c = ev.get("cost_usd")
+        if c is None and ev.get("usage") and ev.get("model"):
+            c = estimate_cost_usd(CONFIG, ev["model"], ev["usage"])
+        if c is None and ev.get("usage"):
+            unknown = True
+        elif c is not None:
+            total += float(c)
+    prices = CONFIG.get("codex", {}).get("prices_usd_per_mtok", {})
+    for path in (job_dir_path / "codex-usage").glob("*.json"):
+        entry = json.loads(path.read_text())
+        usage = entry.get("usage")
+        price = prices.get(entry.get("model"))
+        if usage is None or price is None:
+            unknown = True
+            break
+        cached = usage.get("cached_input_tokens", 0)
+        total += (
+            (usage["input_tokens"] - cached) * price["input"]
+            + cached * price["cache_read"]
+            + usage["output_tokens"] * price["output"]
+        ) / 1e6
+    return None if unknown else round(total, 2)
 
 
 # ---- Sync: fields derived from files ---------------------------------------
@@ -307,10 +289,12 @@ def sync(job):
     intake = d / "intake.md"
     if intake.exists():
         h = header(intake)
+        risk = h.get("RISK")
         job["intake"] = {
             "decision": h.get("DECISION"),
             "rescoped": h.get("RESCOPED") == "yes",
-            "risk": h.get("RISK"),
+            "complexity": h.get("COMPLEXITY") or risk,
+            "risk": risk,
             "surfaces": [s.strip() for s in h.get("SURFACES", "").split(",")
                          if s.strip() and s.strip() != "none"],
         }
@@ -324,21 +308,9 @@ def sync(job):
                 line = first_line(rd / f"review-{r}.md")
                 m = re.fullmatch(r"VERDICT:\s*(PASS|CHANGES)", line or "")
                 job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
-    job["cost_usd"] = cost_usd(job)
-    prices = CONFIG.get("codex", {}).get("prices_usd_per_mtok", {})
-    for path in (d / "codex-usage").glob("*.json"):
-        entry = json.loads(path.read_text())
-        usage = entry.get("usage")
-        price = prices.get(entry.get("model"))
-        if usage is None or price is None:
-            job["cost_usd"] = None
-            break
-        cached = usage.get("cached_input_tokens", 0)
-        job["cost_usd"] += (
-            (usage["input_tokens"] - cached) * price["input"]
-            + cached * price["cache_read"]
-            + usage["output_tokens"] * price["output"]
-        ) / 1e6
+    events = read_routing_events(d)
+    job["routing"] = summarize_routing(events)
+    job["cost_usd"] = routing_cost_usd(d)
     return job
 
 
@@ -408,7 +380,7 @@ def advance(job, stage):
         if stage == "spec":
             require(job["agents"], "route the job first: factory/bin/route " + job["id"])
             i = job["intake"]
-            title += f" (risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
+            title += f" (complexity {i.get('complexity') or i['risk']}, risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
         if stage == "spec":
             worktree = Path(job["worktree"])
             if worktree.exists():
@@ -563,7 +535,8 @@ def cmd_create(number):
         "branch": f"factory/{job_id}",
         "worktree": str(REPO / ".worktrees" / job_id),
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
-        "intake": None, "agents": None, "gate": None, "reviews": {},
+        "intake": None, "agents": None, "routing": {"stages": {}, "total_attempts": 0, "total_fallbacks": 0},
+        "gate": None, "reviews": {},
         "cost_usd": 0.0, "started": now(), "ended": None,
     }
     write_issue_md(job)
@@ -698,11 +671,13 @@ def cost_display(cost):
 
 def cmd_summary(args):
     jobs = [resolve(a) for a in args] if args else all_jobs()
-    rows = [("job", "issue", "stage", "round", "pr", "cost", "time")]
+    rows = [("job", "issue", "stage", "round", "pr", "providers", "cost", "time")]
     for j in jobs:
         sync(j)  # for display only; the orchestrator owns the saved state
+        stages = (j.get("routing") or {}).get("stages") or {}
+        providers = ",".join(sorted({s["provider"] for s in stages.values() if s.get("provider")})) or "-"
         rows.append((j["id"], f"#{j['issue']}", j["stage"], str(j["round"]),
-                     f"#{j['pr']}" if j["pr"] else "-", cost_display(j["cost_usd"]), elapsed(j)))
+                     f"#{j['pr']}" if j["pr"] else "-", providers, cost_display(j["cost_usd"]), elapsed(j)))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())

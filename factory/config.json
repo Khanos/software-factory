@@ -3,11 +3,103 @@
   "max_rounds": 3,
   "base_branch": "main",
   "merge_method": "merge",
-  "codex": {
-    "concurrency": 1,
-    "model": null,
-    "models": {},
-    "prices_usd_per_mtok": {}
+  "default_profile": "balanced",
+  "probe": {
+    "timeout_seconds": 5,
+    "cache_ttl_seconds": 300
+  },
+  "providers": {
+    "claude": {
+      "kind": "claude-cli",
+      "binary": "claude",
+      "supports_effort": true,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5"
+      ]
+    },
+    "codex": {
+      "kind": "codex-cli",
+      "binary": "codex",
+      "supports_effort": true,
+      "models": [
+        "gpt-5.4",
+        "gpt-5.4-mini"
+      ]
+    },
+    "gemini": {
+      "kind": "gemini-cli",
+      "binary": "gemini",
+      "supports_effort": false,
+      "models": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash"
+      ]
+    },
+    "openai-compat": {
+      "kind": "openai-compat",
+      "enabled": false,
+      "binary": "codex",
+      "base_url": "http://localhost:11434/v1",
+      "api_key_env": "OPENAI_COMPAT_API_KEY",
+      "supports_effort": false,
+      "models": [
+        "qwen3-coder"
+      ]
+    }
+  },
+  "tiers": {
+    "fast": [
+      { "provider": "claude", "model": "claude-haiku-5-5" },
+      { "provider": "codex", "model": "gpt-5.4-mini" },
+      { "provider": "gemini", "model": "gemini-2.5-flash" },
+      { "provider": "openai-compat", "model": "qwen3-coder" }
+    ],
+    "standard": [
+      { "provider": "claude", "model": "claude-sonnet-5-5" },
+      { "provider": "codex", "model": "gpt-5.4" },
+      { "provider": "gemini", "model": "gemini-2.5-pro" }
+    ],
+    "frontier": [
+      { "provider": "claude", "model": "claude-opus-5-5" },
+      { "provider": "codex", "model": "gpt-5.4" },
+      { "provider": "gemini", "model": "gemini-2.5-pro" }
+    ]
+  },
+  "stage_routing": {
+    "intake": { "tier": "frontier", "effort": "medium" },
+    "spec-writer": {
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "high" }
+    },
+    "builder": {
+      "low":    { "tier": "fast",     "effort": "medium" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "high" }
+    },
+    "reviewer-code": {
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "medium" }
+    },
+    "reviewer-ux": {
+      "low":    { "tier": "standard", "effort": "low" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "medium" }
+    },
+    "reviewer-ui": {
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "fast",     "effort": "medium" },
+      "high":   { "tier": "standard", "effort": "medium" }
+    },
+    "reviewer-security": { "tier": "frontier", "effort": "high" },
+    "approver": {
+      "low":    { "tier": "standard", "effort": "medium" },
+      "medium": { "tier": "frontier", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "high" }
+    }
   },
   "labels": {
     "queue": "factory",
@@ -15,18 +107,20 @@
     "needs_human": "factory:needs-human"
   },
   "routing": {
-    "low":    { "code": "haiku" },
-    "medium": { "code": "sonnet" },
-    "high":   { "code": "sonnet" }
+    "low":    { "code": "fast" },
+    "medium": { "code": "standard" },
+    "high":   { "code": "frontier" }
   },
   "surface_reviewers": {
-    "ui": { "ux": "sonnet", "ui": "haiku" },
-    "security": { "security": "opus" }
+    "ui": { "ux": "standard", "ui": "fast" },
+    "security": { "security": "frontier" }
   },
   "protected_paths": [
     "factory/checks.sh",
     "factory/config.json",
     "factory/bin/*",
+    "factory/lib/*",
+    "factory/agents/*",
     ".agents/skills/factory/*",
     ".claude/skills/factory/*"
   ],
@@ -35,6 +129,10 @@
     "claude-fable-5-1":  { "input": 10.0, "output": 50.0, "cache_write_5m": 12.5, "cache_write_1h": 20.0, "cache_read": 0.25 },
     "claude-opus-5-5":   { "input": 4.0,  "output": 20.0, "cache_write_5m": 5.0,  "cache_write_1h": 8.0,  "cache_read": 0.20 },
     "claude-sonnet-5-5": { "input": 2.0,  "output": 10.0, "cache_write_5m": 2.5,  "cache_write_1h": 4.0,  "cache_read": 0.20 },
-    "claude-haiku-5-5":  { "input": 0.10, "output": 0.50, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01 }
+    "claude-haiku-5-5":  { "input": 0.10, "output": 0.50, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01 },
+    "gpt-5.4":           { "input": 2.5,  "output": 10.0, "cache_read": 0.25 },
+    "gpt-5.4-mini":      { "input": 0.25, "output": 2.0,  "cache_read": 0.025 },
+    "gemini-2.5-pro":    { "input": 1.25, "output": 10.0, "cache_read": 0.31 },
+    "gemini-2.5-flash":  { "input": 0.15, "output": 0.60, "cache_read": 0.0375 }
   }
 }

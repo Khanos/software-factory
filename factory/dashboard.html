@@ -105,8 +105,20 @@
   .links { display: flex; gap: 10px; font-family: var(--mono); font-size: 11px; }
   .links a { color: var(--active); text-decoration: none; }
   .links a:hover { text-decoration: underline; }
-  .meta { display: flex; gap: 10px; margin-top: 8px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
   .meta .risk-high { color: var(--human); } .meta .risk-medium { color: var(--changes); }
+  .route-badge {
+    display: inline-flex; align-items: center; gap: 6px; margin-top: 8px;
+    padding: 2px 7px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line);
+    font-family: var(--mono); font-size: 10px; color: var(--muted); max-width: 100%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .route-badge .fb { color: var(--human); font-weight: 600; }
+  .route-row { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel); }
+  .route-row.err { border-color: color-mix(in srgb, var(--human) 60%, var(--line)); }
+  .route-row .rt-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-family: var(--mono); font-size: 12px; }
+  .route-row .rt-err { margin-top: 6px; color: var(--human); font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
+  .route-row .rt-sub { margin-top: 4px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
   .chip.gate { flex: 0 0 38px; }
   .chip.FAIL { border: 1px solid transparent; color: var(--human); background: color-mix(in srgb, var(--human) 16%, transparent); }
   .branch {
@@ -387,11 +399,20 @@ function card(job, rounds) {
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
     : job.stage === 'rejected' ? '<span class="flag wait">rejected</span>' : ''
   const risk = job.intake?.risk
+  const complexity = job.intake?.complexity
   const meta = [
+    complexity && complexity !== risk ? `<span>cx:${esc(complexity)}</span>` : '',
     risk ? `<span class="risk-${esc(risk)}">${esc(risk)}</span>` : '',
     `<span>${costDisplay(job.cost_usd)}</span>`,
     `<span>${elapsed(job)}</span>`,
   ].join('')
+  const stages = job.routing?.stages || {}
+  const stageEntries = Object.entries(stages)
+  const latest = stageEntries.length ? stageEntries[stageEntries.length - 1][1] : null
+  const fbCount = Number(job.routing?.total_fallbacks || 0)
+  const routeBadge = latest
+    ? `<div class="route-badge" title="${esc(`${latest.provider}/${latest.model} (${latest.effort_applied || latest.effort})`)}"><span>${esc(latest.provider)}/${esc(latest.model)} · ${esc(latest.effort_applied || latest.effort || '-')}</span>${fbCount ? `<span class="fb">${fbCount} fallback${fbCount > 1 ? 's' : ''}</span>` : ''}</div>`
+    : ''
   return `
     <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
              data-job="${esc(job.id)}" tabindex="0">
@@ -402,6 +423,7 @@ function card(job, rounds) {
       </div>
       <p class="feature">${esc(job.title)}</p>
       <div class="links">${links(job)}</div>
+      ${routeBadge}
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
       ${human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>` : ''}
@@ -475,12 +497,12 @@ async function listFiles(dir) {
   const out = []
   for (const h of hrefs) {
     if (h.endsWith('/')) out.push(...(await listFiles(dir + h)).map((f) => h + f))
-    else if (h.endsWith('.md')) out.push(h)
+    else if (h.endsWith('.md') || h === 'routing.jsonl') out.push(h)
   }
   return out
 }
 
-const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
+const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md', 'routing.jsonl']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {
@@ -495,6 +517,33 @@ function sortFiles(files) {
     const [x, y] = [fileRank(a), fileRank(b)]
     return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2])
   })
+}
+
+function renderRoutingTimeline(raw) {
+  const events = raw.split('\n').filter(Boolean).map((l) => {
+    try { return JSON.parse(l) } catch { return null }
+  }).filter(Boolean)
+  if (!events.length) return '<p class="note">No routing events logged yet.</p>'
+  return `<h2>Routing &amp; Fallbacks (${events.length} attempts)</h2>` + events.map((ev) => {
+    const isErr = ev.status === 'error'
+    const eff = ev.effort_applied && ev.effort_applied !== ev.effort
+      ? `${ev.effort} (${ev.effort_applied})` : (ev.effort || '-')
+    const sig = ev.signal ? Object.entries(ev.signal).map(([k, v]) => `${k}=${v}`).join(', ') : ''
+    const dur = ev.duration_ms != null ? `${(ev.duration_ms / 1000).toFixed(1)}s` : '-'
+    const cost = ev.cost_usd != null ? `$${Number(ev.cost_usd).toFixed(4)}` : 'n/a'
+    return `<div class="route-row ${isErr ? 'err' : ''}">
+      <div class="rt-top">
+        <strong>${esc(ev.role || '?')}</strong>
+        <span>R${esc(ev.round ?? 0)}</span>
+        <span>${esc(ev.provider)}/${esc(ev.model)}</span>
+        <span>effort:${esc(eff)}</span>
+        <span>[${esc(ev.tier || '-')}]</span>
+        <span>${esc(ev.action || ev.status || '')}</span>
+      </div>
+      <div class="rt-sub">${esc(ev.at || '')} · profile=${esc(ev.profile || 'balanced')} · ${esc(sig)} · ${esc(dur)} · ${esc(cost)}${ev.escalated ? ' · escalated' : ''}${ev.circuit_open ? ' · circuit-open' : ''}</div>
+      ${isErr ? `<div class="rt-err">${esc(ev.error_class || 'error')}: ${esc(ev.error_detail || 'unknown error')}</div>` : ''}
+    </div>`
+  }).join('')
 }
 
 function tone(first) {
@@ -532,17 +581,23 @@ async function refreshDrawer() {
     const head = g !== group ? `<div class="group">${esc(g)}</div>` : ''
     group = g
     const round = f.match(/^round-(\d+)\//)
-    const name = round
-      ? `<span class="rn">R${round[1]} </span>${esc(f.split('/')[1].replace(/^review-|\.md$/g, ''))}`
-      : esc(f)
-    const t = tone(firstLines.get(base + f) || '')
+    const name = f === 'routing.jsonl'
+      ? 'Routing &amp; Fallbacks'
+      : round
+        ? `<span class="rn">R${round[1]} </span>${esc(f.split('/')[1].replace(/^review-|\.md$/g, ''))}`
+        : esc(f)
+    const t = f === 'routing.jsonl'
+      ? ((job.routing?.total_fallbacks || 0) > 0 ? 'warn' : 'good')
+      : tone(firstLines.get(base + f) || '')
     return `${head}<button class="file ${f === openPath ? 'on' : ''}" data-file="${esc(f)}">
       <span class="v ${t || ''}"></span>${name}</button>`
   }).join('') || '<div class="empty">No files yet.</div>'
 
   if (text !== openText) {
     openText = text
-    $('d-doc').innerHTML = text === null ? '<p class="note">Intake hasn’t written anything yet.</p>' : markdown(text)
+    $('d-doc').innerHTML = text === null
+      ? '<p class="note">Intake hasn’t written anything yet.</p>'
+      : openPath === 'routing.jsonl' ? renderRoutingTimeline(text) : markdown(text)
   }
 }
 

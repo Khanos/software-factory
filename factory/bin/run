@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Unified multi-provider Software Factory orchestrator."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from threading import Lock
+
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
+from factory.lib.probe import probe_providers
+
+FACTORY = REPO / "factory"
+JOBS = FACTORY / "jobs"
+BIN = FACTORY / "bin"
+CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
+BASE = CONFIG["base_branch"]
+STATE_COMMANDS = Lock()
+CIRCUIT_LOCK = Lock()
+
+
+def command(args, *, cwd=REPO, check=True, stdin=None):
+    result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, input=stdin)
+    if check and result.returncode:
+        raise FactoryError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()}")
+    return result
+
+
+def factory(script, *args, **kwargs):
+    if script == "gate":
+        return command([str(BIN / script), *args], **kwargs)
+    with STATE_COMMANDS:
+        return command([str(BIN / script), *args], **kwargs)
+
+
+@contextmanager
+def run_lock():
+    JOBS.mkdir(parents=True, exist_ok=True)
+    with (JOBS / ".run.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise FactoryError("a factory command already holds the run lock") from exc
+        yield
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(text)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def git(worktree, *args):
+    return command(["git", *args], cwd=worktree).stdout
+
+
+def load(job_id: str):
+    return json.loads((JOBS / job_id / "job.json").read_text(encoding="utf-8"))
+
+
+def advance(job, stage: str) -> None:
+    print(factory("job", "advance", job["id"], stage).stdout.strip(), flush=True)
+
+
+def publish(job) -> None:
+    worktree = Path(job["worktree"])
+    branch = job["branch"]
+    if git(worktree, "branch", "--show-current").strip() != branch or not branch.startswith("factory/"):
+        raise FactoryError(f"expected the job worktree on {branch}")
+    changes = git(worktree, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all")
+    paths = [entry[3:] for entry in changes.split("\0") if entry]
+    if paths:
+        git(worktree, "--literal-pathspecs", "add", "--", *paths)
+        if git(worktree, "diff", "--cached", "--name-only"):
+            git(worktree, "commit", "-m", f"Implement factory issue #{job['issue']}")
+    if not int(git(worktree, "rev-list", "--count", f"origin/{BASE}..HEAD")):
+        raise FactoryError(f"{branch} has no commits to publish")
+    git(worktree, "push", "-u", "origin", branch)
+    prs = json.loads(command([
+        "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number",
+    ]).stdout)
+    if len(prs) > 1:
+        raise FactoryError(f"multiple open PRs already exist for {branch}")
+    if not prs and not job["pr"]:
+        command([
+            "gh", "pr", "create", "--draft", "--base", BASE, "--head", branch,
+            f"--title={job['title']}", f"--body=Closes #{job['issue']}",
+        ])
+
+
+def run_stage(job, folder: Path, role: str, output_file: str, availability, profile: str, unhealthy: set):
+    with CIRCUIT_LOCK:
+        local_unhealthy = set(unhealthy)
+    try:
+        report, _target = execute_stage(
+            repo=REPO,
+            config=CONFIG,
+            availability=availability,
+            job=job,
+            job_dir=folder,
+            role=role,
+            output_file=output_file,
+            profile=profile,
+            unhealthy=local_unhealthy,
+            log_fn=lambda msg: print(msg, flush=True),
+        )
+    finally:
+        with CIRCUIT_LOCK:
+            unhealthy.update(local_unhealthy)
+    factory("job", "sync", job["id"])
+    return report
+
+
+def build(job, folder: Path, availability, profile: str, unhealthy: set) -> None:
+    report_path = folder / "build.md"
+    round_path = folder / f"round-{job['round']}"
+    checkpoint = round_path / "build-report.md"
+    if not checkpoint.is_file():
+        report = run_stage(job, folder, "builder", "build.md", availability, profile, unhealthy)
+        atomic_write(checkpoint, report)
+    report = validate_report("builder", checkpoint.read_text(encoding="utf-8"), CONFIG)
+    atomic_write(report_path, report)
+    if report.startswith("STATUS: BLOCKED\n"):
+        advance(job, "needs-human")
+        return
+    publish(job)
+    advance(job, "gate")
+
+
+def review(job, folder: Path, availability, profile: str, unhealthy: set) -> None:
+    round_path = folder / f"round-{job['round']}"
+    roles = list(job["agents"]["reviewers"])
+
+    def review_one(lens: str) -> str:
+        path = round_path / f"review-{lens}.md"
+        role = f"reviewer-{lens}"
+        if path.is_file():
+            try:
+                return validate_report(role, path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
+            except FactoryError:
+                pass
+        report = run_stage(job, folder, role, path.name, availability, profile, unhealthy)
+        atomic_write(path, report)
+        return report.splitlines()[0]
+
+    with ThreadPoolExecutor(max_workers=max(1, len(roles))) as pool:
+        verdicts = list(pool.map(review_one, roles))
+    if "VERDICT: CHANGES" in verdicts:
+        advance(job, "needs-human" if job["round"] >= job["round_limit"] else "build")
+    else:
+        advance(job, "approve")
+
+
+def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy: set) -> None:
+    folder = JOBS / job_id
+    while True:
+        job = load(job_id)
+        stage = job["stage"]
+        if stage == "intake":
+            path = folder / "intake.md"
+            if not path.is_file():
+                atomic_write(
+                    path,
+                    run_stage(job, folder, "intake", path.name, availability, profile, unhealthy),
+                )
+            decision = validate_report("intake", path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
+            if decision == "DECISION: ACCEPT":
+                print(factory("route", job_id).stdout.strip(), flush=True)
+                advance(job, "spec")
+            else:
+                advance(job, "needs-info" if decision == "DECISION: NEEDS-INFO" else "rejected")
+        elif stage == "spec":
+            path = folder / "spec.md"
+            if not path.is_file():
+                atomic_write(
+                    path,
+                    run_stage(job, folder, "spec-writer", path.name, availability, profile, unhealthy),
+                )
+            advance(job, "build")
+        elif stage == "build":
+            build(job, folder, availability, profile, unhealthy)
+        elif stage == "gate":
+            result = factory("gate", job_id, check=False)
+            print(result.stdout.strip(), flush=True)
+            if result.returncode == 0:
+                advance(job, "review")
+            elif result.returncode == 1:
+                advance(job, "needs-human" if job["round"] >= job["round_limit"] else "build")
+            else:
+                raise FactoryError(result.stderr.strip() or "gate failed to run")
+        elif stage == "review":
+            review(job, folder, availability, profile, unhealthy)
+        elif stage == "approve":
+            path = folder / "decision.md"
+            checkpoint = folder / f"round-{job['round']}" / "decision-report.md"
+            if not checkpoint.is_file():
+                atomic_write(
+                    checkpoint,
+                    run_stage(job, folder, "approver", path.name, availability, profile, unhealthy),
+                )
+            report = validate_report("approver", checkpoint.read_text(encoding="utf-8"), CONFIG)
+            if report.startswith("APPROVE\n") and not auto_merge:
+                report = "ESCALATE" + report.partition("\n")[2] + (
+                    "\n## Merge approval\nThe factory approver approved this change. "
+                    "Merge the PR on GitHub to accept it (or re-run with `--auto-merge`).\n"
+                )
+            atomic_write(path, report)
+            if report.startswith("ESCALATE\n"):
+                advance(job, "needs-human")
+            else:
+                print(factory("job", "merge", job_id).stdout.strip(), flush=True)
+        elif stage == "merging":
+            if not auto_merge:
+                raise FactoryError("merge already started; resume with --auto-merge to finish it")
+            print(factory("job", "merge", job_id).stdout.strip(), flush=True)
+        elif stage in {"needs-info", "needs-human", "merged", "rejected"}:
+            return
+        else:
+            raise FactoryError(f"unknown stage {stage!r}")
+
+
+def queue():
+    for line in factory("job", "queue").stdout.splitlines():
+        action, issue, job_id, stage, note = line.split("\t", 4)
+        yield action, int(issue), job_id, stage, note
+
+
+def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
+    availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
+    avail_summary = ", ".join(
+        f"{name}({len(info['models'])})"
+        for name, info in availability["providers"].items()
+        if info.get("available")
+    )
+    if not avail_summary:
+        raise FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect")
+    print(f"factory: providers available: {avail_summary} [profile={profile}]", flush=True)
+
+    failed = set()
+    touched = set()
+    unhealthy: set[tuple[str, str]] = set()
+    concurrency = int(CONFIG.get("concurrency", 1))
+    if concurrency < 1:
+        raise FactoryError("concurrency must be at least one")
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        while True:
+            batch = {}
+            rows = list(queue())
+            for action, number, job_id, stage, note in rows:
+                if number in failed or (issue is not None and number != issue):
+                    continue
+                if action not in {"new", "resume"}:
+                    print(f"#{number}: {action} — {note}", flush=True)
+                    continue
+                if action == "new":
+                    job_id = factory("job", "create", str(number)).stdout.strip()
+                elif stage == "needs-info":
+                    advance(load(job_id), "intake")
+                touched.add(job_id)
+                batch[pool.submit(run_job, job_id, auto_merge, availability, profile, unhealthy)] = (number, job_id)
+                if len(batch) == concurrency:
+                    break
+            if issue is not None and not touched and all(row[1] != issue for row in rows):
+                raise FactoryError(f"#{issue} is not in the open factory queue")
+            if not batch:
+                break
+            for future, (number, job_id) in batch.items():
+                try:
+                    future.result()
+                except (FactoryError, OSError, ValueError, KeyError) as exc:
+                    failed.add(number)
+                    print(f"{job_id}: {exc}", file=sys.stderr)
+            if issue is not None:
+                break
+    if touched:
+        print(factory("job", "summary", *sorted(touched)).stdout, end="")
+    return bool(failed)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    run = sub.add_parser("run", help="run one issue or drain the queue")
+    run.add_argument("issue", nargs="?", type=int)
+    run.add_argument("--auto-merge", action="store_true", help="allow the factory to merge approved PRs")
+    run.add_argument(
+        "--profile",
+        choices=("balanced", "fast", "quality"),
+        default=CONFIG.get("default_profile", "balanced"),
+        help="cost/speed routing profile",
+    )
+    probe = sub.add_parser("probe", help="probe available providers and models")
+    probe.add_argument("--no-cache", action="store_true", help="ignore TTL probe cache")
+    for action in ("feedback", "reject"):
+        sub.add_parser(action).add_argument("issue", type=int)
+    args = parser.parse_args()
+
+    if args.action == "probe":
+        cache = None if args.no_cache else JOBS / ".probe-cache.json"
+        print(json.dumps(probe_providers(CONFIG, cache_path=cache), indent=2))
+        return 0
+
+    with run_lock():
+        if args.action == "run":
+            if not shutil.which("gh"):
+                raise FactoryError("gh must be on PATH")
+            if Path(git(REPO, "rev-parse", "--show-toplevel").strip()).resolve() != REPO:
+                raise FactoryError("install the factory at the target Git checkout's root")
+            git(REPO, "remote", "get-url", "origin")
+            return int(run_queue(args.issue, args.auto_merge, args.profile))
+        result = factory("job", args.action, str(args.issue), stdin=sys.stdin.read())
+        print(result.stdout, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (FactoryError, OSError, ValueError, KeyError) as exc:
+        sys.exit(f"factory run: {exc}")
