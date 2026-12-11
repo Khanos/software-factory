@@ -33,6 +33,12 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from factory.lib.decisions import (
+    DecisionSchemaError,
+    extract_decisions_block,
+    render_grill_decisions_md,
+    strip_decisions_block,
+)
 from factory.lib.logging import estimate_cost_usd, read_routing_events, summarize_routing
 
 FACTORY = REPO / "factory"
@@ -42,10 +48,12 @@ CONFIG = json.loads((FACTORY / "config.json").read_text())
 LABELS = CONFIG["labels"]
 BASE = CONFIG["base_branch"]
 MARKER = "<!-- factory -->"
+ANSWER_MARKER = "<!-- factory-answer -->"
 
 TRANSITIONS = {
-    "intake": {"needs-info", "rejected", "spec"},
+    "intake": {"needs-info", "rejected", "grill", "spec"},
     "needs-info": {"intake", "rejected"},
+    "grill": {"spec", "rejected"},
     "spec": {"build"},
     "build": {"gate", "needs-human"},
     "gate": {"review", "build", "needs-human"},
@@ -57,7 +65,7 @@ TRANSITIONS = {
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
-WAITING = {"needs-info", "needs-human"}
+WAITING = {"needs-info", "grill", "needs-human"}
 CONCURRENCY = CONFIG["concurrency"]
 
 
@@ -216,8 +224,9 @@ def write_issue_md(job):
     if comments:
         lines += ["", "## Comments"]
         for c in comments:
-            who = "factory" if c["body"].startswith(MARKER) else f"@{c['author']['login']}"
-            body = c["body"].removeprefix(MARKER)
+            is_factory = c["body"].startswith(MARKER)
+            who = "factory" if is_factory else f"@{c['author']['login']}"
+            body = c["body"].removeprefix(MARKER).removeprefix(ANSWER_MARKER).strip()
             lines += ["", f"### {who}, {c['createdAt']}", "", quote(body)]
     (job_dir(job["id"]) / "issue.md").write_text("\n".join(lines) + "\n")
     return issue
@@ -237,6 +246,83 @@ def replied_since_question(issue):
 
 def comment(kind, number, body):
     gh(kind, "comment", str(number), "--body", f"{MARKER}\n{body}")
+
+
+def comment_answer(kind, number, body):
+    """Post a mirrored human answer or feedback without MARKER so replied_since_question counts it as a reply."""
+    gh(kind, "comment", str(number), "--body", f"{ANSWER_MARKER}\n{body}")
+
+
+def should_grill(job, issue_labels=None):
+    """True when intake rated high risk/complexity or the issue carries the grill label."""
+    intake = job.get("intake") or {}
+    if intake.get("risk") == "high" or intake.get("complexity") == "high":
+        return True
+    labels = set(issue_labels if issue_labels is not None else (job.get("issue_labels") or []))
+    return LABELS.get("grill", "factory:grill") in labels
+
+
+def load_grill_state(d):
+    path = d / "grill.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {
+        "agent": {"status": "waiting", "since": now(), "handled": 0},
+        "note": None,
+        "terms": [],
+        "questions": [],
+        "visual": None,
+        "superseded": [],
+        "done": False,
+        "skipped": False,
+    }
+
+
+def save_grill_state(d, state):
+    path = d / "grill.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def merge_decisions_into_grill(d, payload):
+    """Merge structured decision cards from a report into grill.json without losing existing answers or threads."""
+    state = load_grill_state(d)
+    if payload.get("axes"):
+        state["axes"] = payload["axes"]
+    if "note" in payload:
+        state["note"] = payload["note"]
+    if "done" in payload:
+        state["done"] = bool(payload["done"])
+    existing_terms = {t["term"]: idx for idx, t in enumerate(state.get("terms") or [])}
+    for term in payload.get("terms") or []:
+        if term["term"] in existing_terms:
+            state["terms"][existing_terms[term["term"]]] = term
+        else:
+            state.setdefault("terms", []).append(term)
+            existing_terms[term["term"]] = len(state["terms"]) - 1
+    existing_q = {q["id"]: idx for idx, q in enumerate(state.get("questions") or [])}
+    for q in payload.get("questions") or []:
+        qid = q["id"]
+        if qid in existing_q:
+            cur = state["questions"][existing_q[qid]]
+            for k, v in q.items():
+                if k not in {"status", "answer", "thread", "explore"}:
+                    cur[k] = v
+        else:
+            entry = {
+                "status": "open",
+                "deps": [],
+                "options": [],
+                "thread": [],
+                "durable": False,
+                "updated": False,
+                **q,
+            }
+            state.setdefault("questions", []).append(entry)
+            existing_q[qid] = len(state["questions"]) - 1
+    save_grill_state(d, state)
+    return state
 
 
 def label(kind, number, add=None, remove=None):
@@ -316,6 +402,19 @@ def sync(job):
     events = read_routing_events(d)
     job["routing"] = summarize_routing(events)
     job["cost_usd"] = routing_cost_usd(d)
+    for report_name in ("intake.md", "grill.md", "decision.md"):
+        rpath = d / report_name
+        if rpath.exists():
+            try:
+                payload = extract_decisions_block(rpath.read_text(encoding="utf-8"))
+            except DecisionSchemaError:
+                payload = None
+            if payload is not None:
+                merge_decisions_into_grill(d, payload)
+    grill_path = d / "grill.json"
+    if grill_path.exists():
+        grill_handled = int((json.loads(grill_path.read_text(encoding="utf-8")).get("agent") or {}).get("handled") or 0)
+        job["events_handled"] = max(int(job.get("events_handled") or 0), grill_handled)
     return job
 
 
@@ -355,13 +454,25 @@ def next_round(job):
     job["reviews"] = {}
 
 
+def _ensure_worktree(job):
+    worktree = Path(job["worktree"])
+    if worktree.exists():
+        require(git(job, "rev-parse", "--show-toplevel").stdout.strip() == str(worktree)
+                and git(job, "branch", "--show-current").stdout.strip() == job["branch"],
+                f"{worktree} is not the expected worktree on {job['branch']}")
+    else:
+        run(["git", "fetch", "origin", BASE])
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "worktree", "add", "-b", job["branch"], job["worktree"], f"origin/{BASE}"])
+
+
 def advance(job, stage):
     old = job["stage"]
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
     d = job_dir(job["id"])
     decision = header(d / "intake.md").get("DECISION") if (d / "intake.md").exists() else None
-    intake_body = lambda: "\n".join((d / "intake.md").read_text().split("\n\n", 1)[1:]).strip()
+    intake_body = lambda: strip_decisions_block("\n".join((d / "intake.md").read_text().split("\n\n", 1)[1:]).strip())
 
     if stage == "merged":
         require(job["pr"] and pr_state(job) == "MERGED", "the PR isn't merged")
@@ -372,30 +483,27 @@ def advance(job, stage):
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
         reason = (d / "rejection.md").read_text().split("\n", 1)[1].strip()
         comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
-        waiting = LABELS["needs_info"] if old == "needs-info" else LABELS["needs_human"]
-        label("issue", job["issue"], remove=f"{LABELS['queue']},{waiting}")
+        waiting_label = {
+            "needs-info": LABELS["needs_info"],
+            "needs-human": LABELS["needs_human"],
+            "grill": LABELS.get("grill"),
+        }.get(old)
+        remove_labels = ",".join(l for l in (LABELS["queue"], waiting_label) if l)
+        label("issue", job["issue"], remove=remove_labels)
         if job["pr"]:
             gh("pr", "close", str(job["pr"]))
             run(["git", "push", "origin", "--delete", job["branch"]], check=False)
 
     elif old == "intake":
-        want = {"needs-info": "NEEDS-INFO", "rejected": "REJECT", "spec": "ACCEPT"}[stage]
+        want = {"needs-info": "NEEDS-INFO", "rejected": "REJECT", "grill": "ACCEPT", "spec": "ACCEPT"}[stage]
         require(decision == want, f"intake.md says DECISION: {decision}, not {want}")
         title = f"### Factory intake: {decision}"
-        if stage == "spec":
+        if stage in {"grill", "spec"}:
             require(job["agents"], "route the job first: factory/bin/route " + job["id"])
             i = job["intake"]
             title += f" (complexity {i.get('complexity') or i['risk']}, risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
         if stage == "spec":
-            worktree = Path(job["worktree"])
-            if worktree.exists():
-                require(git(job, "rev-parse", "--show-toplevel").stdout.strip() == str(worktree)
-                        and git(job, "branch", "--show-current").stdout.strip() == job["branch"],
-                        f"{worktree} is not the expected worktree on {job['branch']}")
-            else:
-                run(["git", "fetch", "origin", BASE])
-                worktree.parent.mkdir(parents=True, exist_ok=True)
-                run(["git", "worktree", "add", "-b", job["branch"], job["worktree"], f"origin/{BASE}"])
+            _ensure_worktree(job)
         body = f"{title}\n\n{intake_body()}"
         comments = fetch_issue(job["issue"])["comments"]
         if not comments or comments[-1]["body"] != f"{MARKER}\n{body}" or (
@@ -404,8 +512,16 @@ def advance(job, stage):
             comment("issue", job["issue"], body)
         if stage == "needs-info":
             label("issue", job["issue"], add=LABELS["needs_info"])
+        elif stage == "grill" and LABELS.get("grill"):
+            label("issue", job["issue"], add=LABELS["grill"])
         elif stage == "rejected":
             label("issue", job["issue"], remove=LABELS["queue"])
+
+    elif old == "grill" and stage == "spec":
+        require(job["agents"], "route the job first: factory/bin/route " + job["id"])
+        _ensure_worktree(job)
+        if LABELS.get("grill"):
+            label("issue", job["issue"], remove=LABELS["grill"])
 
     elif old == "needs-info":
         require_slot(job["id"])
@@ -491,7 +607,8 @@ def advance(job, stage):
         label("issue", job["issue"], remove=LABELS["needs_human"])
 
     if stage == "needs-human":
-        body = f"### Factory: needs a human\n\n{(d / 'decision.md').read_text().split(chr(10), 1)[1].strip()}"
+        raw_decision = (d / "decision.md").read_text().split("\n", 1)[1].strip()
+        body = f"### Factory: needs a human\n\n{strip_decisions_block(raw_decision)}"
         if job["pr"]:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
@@ -536,10 +653,12 @@ def cmd_create(number):
     job_dir(job_id).mkdir()
     job = {
         "id": job_id, "issue": issue["number"], "title": issue["title"], "issue_url": issue["url"],
+        "issue_labels": [l["name"] for l in issue["labels"]],
         "pr": None, "pr_url": None,
         "branch": f"factory/{job_id}",
         "worktree": str(REPO / ".worktrees" / job_id),
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
+        "events_handled": 0,
         "intake": None, "agents": None, "routing": {"stages": {}, "total_attempts": 0, "total_fallbacks": 0},
         "gate": None, "reviews": {},
         "cost_usd": 0.0, "started": now(), "ended": None,
@@ -571,6 +690,8 @@ def cmd_queue():
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
+        elif j["stage"] == "grill":
+            other_rows.append(("wait", n, j["id"], j["stage"], "waiting for grill in dashboard"))
         elif j["stage"] == "needs-human":
             other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
                                if j["pr"] else "give feedback"))
@@ -634,6 +755,36 @@ def cmd_merge(job):
     print(f"{job['id']}: merged PR #{job['pr']}")
 
 
+def finish_grill(job, skipped=False):
+    require(job["stage"] == "grill", f"{job['id']} is in {job['stage']}, not grill")
+    d = job_dir(job["id"])
+    state = load_grill_state(d)
+    state["skipped"] = bool(skipped)
+    state["done"] = True
+    save_grill_state(d, state)
+    decisions_md = render_grill_decisions_md(state, job["issue"], job.get("title") or job["id"])
+    (d / "grill-decisions.md").write_text(decisions_md, encoding="utf-8")
+    summary_section = section(d / "grill-decisions.md", "Summary") or "- Grill completed."
+    comment("issue", job["issue"], f"### Factory: Grill decisions\n\n{summary_section}")
+    return advance(job, "spec")
+
+
+def cmd_finish_grill(job, skipped=False):
+    updated = finish_grill(sync(job), skipped=skipped)
+    save(sync(updated))
+    print(f"{updated['id']}: {updated['stage']} (grill-decisions.md written)")
+
+
+def cmd_answer(job, text):
+    if job["stage"] != "needs-info":
+        die(f"{job['id']} is in {job['stage']}, not needs-info")
+    if not text.strip():
+        die("no answer on stdin")
+    comment_answer("issue", job["issue"], text.strip())
+    save(advance(sync(job), "intake"))
+    print(f"{job['id']}: answered, moved to intake")
+
+
 def cmd_feedback(job, text):
     if job["stage"] != "needs-human":
         die(f"{job['id']} is in {job['stage']}, not needs-human")
@@ -642,13 +793,15 @@ def cmd_feedback(job, text):
     d = job_dir(job["id"])
     k = len(list(d.glob("feedback-*.md"))) + 1
     (d / f"feedback-{k}.md").write_text(f"# Feedback {k}\n\nFrom @{operator()} after the job escalated.\n\n{text.strip()}\n")
+    target_kind, target_num = ("pr", job["pr"]) if job.get("pr") else ("issue", job["issue"])
+    comment_answer(target_kind, target_num, f"### Dashboard feedback {k}\n\n{text.strip()}")
     save(advance(sync(job), "build"))
     print(f"{job['id']}: feedback-{k}.md, round {job['round']}")
 
 
 def cmd_reject(job, text):
     if job["stage"] not in WAITING:
-        die(f"{job['id']} is in {job['stage']}, not needs-info or needs-human")
+        die(f"{job['id']} is in {job['stage']}, not needs-info, grill, or needs-human")
     if not text.strip():
         die("no reason on stdin")
     (job_dir(job["id"]) / "rejection.md").write_text(f"REJECTED\n\nBy @{operator()} while the job was {job['stage']}.\n\n{text.strip()}\n")
@@ -709,6 +862,11 @@ def main(argv):
             cmd_merge(resolve(args[0]))
         elif cmd == "feedback" and len(args) == 1:
             cmd_feedback(resolve(args[0]), sys.stdin.read())
+        elif cmd == "answer" and len(args) == 1:
+            cmd_answer(resolve(args[0]), sys.stdin.read())
+        elif cmd == "finish-grill" and len(args) in {1, 2}:
+            skipped = len(args) == 2 and args[1] == "--skip"
+            cmd_finish_grill(resolve(args[0]), skipped=skipped)
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:

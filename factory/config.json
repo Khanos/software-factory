@@ -75,6 +75,13 @@
   },
   "stage_routing": {
     "intake": { "tier": "frontier", "effort": "medium" },
+    "grill": {
+      "low":    { "tier": "standard", "effort": "medium" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "high" }
+    },
+    "visualizer": { "tier": "standard", "effort": "medium" },
+    "explore": { "tier": "fast", "effort": "low" },
     "spec-writer": {
       "low":    { "tier": "fast",     "effort": "low" },
       "medium": { "tier": "standard", "effort": "medium" },
@@ -109,6 +116,7 @@
   },
   "labels": {
     "queue": "factory",
+    "grill": "factory:grill",
     "needs_info": "factory:needs-info",
     "needs_human": "factory:needs-human"
   },

@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+"use strict";
+
+const crypto = require("crypto");
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const REPO = path.resolve(__dirname, "..", "..");
+const DEFAULT_JOBS_DIR = path.join(REPO, "factory", "jobs");
+const DASHBOARD_HTML = path.join(REPO, "factory", "dashboard.html");
+const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const MAX_BODY_BYTES = 256 * 1024;
+const VISUAL_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+function parseArgs(argv) {
+  const opts = {
+    jobsDir: DEFAULT_JOBS_DIR,
+    port: 5190,
+    lan: false,
+    open: false,
+    detach: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--jobs-dir" && argv[i + 1]) opts.jobsDir = path.resolve(argv[++i]);
+    else if (a === "--port" && argv[i + 1]) opts.port = Number(argv[++i]);
+    else if (a === "--lan") opts.lan = true;
+    else if (a === "--open") opts.open = true;
+    else if (a === "--detach") opts.detach = true;
+  }
+  return opts;
+}
+
+function isLoopback(addr) {
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+function lanAddress() {
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const info of list || []) {
+      if (info.family === "IPv4" && !info.internal) return info.address;
+    }
+  }
+  return "127.0.0.1";
+}
+
+function openBrowser(url) {
+  const cmd =
+    process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.unref();
+  } catch {
+    // Best-effort opener on headless machines.
+  }
+}
+
+function safeJobDir(jobsDir, jobId) {
+  if (!SAFE_ID_RE.test(jobId) || jobId === "." || jobId === "..") return null;
+  const resolved = path.resolve(jobsDir, jobId);
+  const root = path.resolve(jobsDir) + path.sep;
+  if (!resolved.startsWith(root)) return null;
+  return resolved;
+}
+
+function safeReportPath(jobDir, relPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(relPath);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0") || path.isAbsolute(decoded)) return null;
+  const resolved = path.resolve(jobDir, decoded);
+  const root = path.resolve(jobDir) + path.sep;
+  if (!resolved.startsWith(root)) return null;
+  if (!resolved.endsWith(".md")) return null;
+  return resolved;
+}
+
+function listReports(jobDir) {
+  const out = [];
+  if (!fs.existsSync(jobDir)) return out;
+  for (const name of fs.readdirSync(jobDir).sort()) {
+    const full = path.join(jobDir, name);
+    const stat = fs.statSync(full);
+    if (stat.isFile() && name.endsWith(".md")) {
+      out.push(name);
+    } else if (stat.isDirectory() && name.startsWith("round-")) {
+      for (const sub of fs.readdirSync(full).sort()) {
+        if (sub.endsWith(".md")) out.push(`${name}/${sub}`);
+      }
+    }
+  }
+  return out;
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf-8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function listJobs(jobsDir) {
+  if (!fs.existsSync(jobsDir)) return [];
+  const jobs = [];
+  for (const entry of fs.readdirSync(jobsDir).sort()) {
+    const dir = safeJobDir(jobsDir, entry);
+    if (!dir) continue;
+    const jobFile = path.join(dir, "job.json");
+    if (!fs.existsSync(jobFile)) continue;
+    const job = readJsonSafe(jobFile, null);
+    if (!job) continue;
+    const grill = readJsonSafe(path.join(dir, "grill.json"), null);
+    const questions = (grill && Array.isArray(grill.questions)) ? grill.questions : [];
+    const openCount = questions.filter((q) => q.status === "open" || q.status === "reopened").length;
+    job.grill_summary = {
+      open: openCount,
+      total: questions.length,
+      agent_status: (grill && grill.agent && grill.agent.status) || "waiting",
+      handled: (grill && grill.agent && grill.agent.handled) || 0,
+      has_visual: fs.existsSync(path.join(dir, "visual.html")),
+      visual_stale: Boolean(grill && grill.visual && grill.visual.stale),
+      visual_drawing: Boolean(grill && grill.visual && grill.visual.drawing),
+    };
+    job.reports = listReports(dir);
+    jobs.push(job);
+  }
+  return jobs;
+}
+
+function nextEventSeq(eventsPath) {
+  if (!fs.existsSync(eventsPath)) return 1;
+  let maxSeq = 0;
+  for (const line of fs.readFileSync(eventsPath, "utf-8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (typeof ev.seq === "number" && ev.seq > maxSeq) maxSeq = ev.seq;
+    } catch {
+      // Ignore partial line.
+    }
+  }
+  return maxSeq + 1;
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function tokensEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error("body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+    req.on("error", reject);
+  });
+}
+
+function startServer(opts) {
+  const token = opts.lan ? crypto.randomBytes(12).toString("hex") : null;
+  const host = opts.lan ? "0.0.0.0" : "127.0.0.1";
+
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = parsed.pathname;
+
+    if (token) {
+      const supplied = parsed.searchParams.get("t") || req.headers["x-factory-token"] || "";
+      const remoteLoopback = isLoopback(req.socket.remoteAddress || "");
+      if ((!remoteLoopback || supplied !== "") && !tokensEqual(supplied, token)) {
+        return sendJson(res, 403, { error: "invalid or missing token" });
+      }
+    }
+
+    if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+      if (!fs.existsSync(DASHBOARD_HTML)) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        return res.end("dashboard.html not found");
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(fs.readFileSync(DASHBOARD_HTML, "utf-8"));
+    }
+
+    if (req.method === "GET" && pathname === "/api/jobs") {
+      return sendJson(res, 200, listJobs(opts.jobsDir));
+    }
+
+    const match = pathname.match(/^\/api\/jobs\/([^/]+)(?:\/(.*))?$/);
+    if (!match) {
+      return sendJson(res, 404, { error: "not found" });
+    }
+
+    const jobId = match[1];
+    const sub = match[2] || "";
+    const dir = safeJobDir(opts.jobsDir, jobId);
+    if (!dir || !fs.existsSync(path.join(dir, "job.json"))) {
+      return sendJson(res, 404, { error: "job not found" });
+    }
+
+    if (req.method === "GET" && sub === "") {
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      job.reports = listReports(dir);
+      return sendJson(res, 200, job);
+    }
+
+    if (req.method === "GET" && sub === "grill") {
+      const grill = readJsonSafe(path.join(dir, "grill.json"), {
+        agent: { status: "waiting", handled: 0 },
+        terms: [],
+        questions: [],
+        visual: null,
+        superseded: [],
+        done: false,
+      });
+      return sendJson(res, 200, grill);
+    }
+
+    if (req.method === "GET" && sub === "visual") {
+      const visPath = path.join(dir, "visual.html");
+      if (!fs.existsSync(visPath)) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        return res.end("visual.html not found");
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": VISUAL_CSP,
+        "X-Content-Type-Options": "nosniff",
+      });
+      return res.end(fs.readFileSync(visPath, "utf-8"));
+    }
+
+    if (req.method === "GET" && sub.startsWith("report/")) {
+      const rel = sub.slice("report/".length);
+      const reportPath = safeReportPath(dir, rel);
+      if (!reportPath) {
+        return sendJson(res, 403, { error: "invalid report path" });
+      }
+      if (!fs.existsSync(reportPath)) {
+        return sendJson(res, 404, { error: "report not found" });
+      }
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(fs.readFileSync(reportPath, "utf-8"));
+    }
+
+    if (req.method === "POST" && sub === "events") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      if (!body || !Array.isArray(body.actions) || body.actions.length === 0) {
+        return sendJson(res, 400, { error: "actions must be a non-empty array" });
+      }
+      const eventsPath = path.join(dir, "events.jsonl");
+      const seq = nextEventSeq(eventsPath);
+      const event = {
+        type: "send",
+        seq,
+        at: new Date().toISOString(),
+        job: jobId,
+        actions: body.actions,
+      };
+      fs.appendFileSync(eventsPath, JSON.stringify(event) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, seq });
+    }
+
+    return sendJson(res, 404, { error: "not found" });
+  });
+
+  server.listen(opts.port, host, () => {
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : opts.port;
+    const url = `http://127.0.0.1:${port}/`;
+    const ready = { type: "ready", url, port, pid: process.pid };
+    if (token) {
+      ready.token = token;
+      ready.lan_url = `http://${lanAddress()}:${port}/?t=${token}`;
+    }
+    process.stdout.write(JSON.stringify(ready) + "\n");
+    if (opts.open && !opts.lan) openBrowser(url);
+  });
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.detach) {
+    const childArgs = process.argv.slice(2).filter((a) => a !== "--detach");
+    fs.mkdirSync(opts.jobsDir, { recursive: true });
+    const logPath = path.join(opts.jobsDir, "dashboard.log");
+    const out = fs.openSync(logPath, "a");
+    const child = spawn(process.execPath, [__filename, ...childArgs], {
+      detached: true,
+      stdio: ["ignore", "pipe", out],
+    });
+    let buf = "";
+    child.stdout.setEncoding("utf-8");
+    child.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf("\n");
+      if (idx !== -1) {
+        process.stdout.write(buf.slice(0, idx + 1));
+        child.stdout.destroy();
+        child.unref();
+        process.exit(0);
+      }
+    });
+    child.on("exit", (code) => {
+      if (code !== 0) process.exit(code || 1);
+    });
+    return;
+  }
+  startServer(opts);
+}
+
+main();

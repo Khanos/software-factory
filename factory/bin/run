@@ -14,11 +14,13 @@ import subprocess
 import sys
 import tempfile
 from threading import Lock
+import time
 
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from factory.lib.events import drain_job_events, read_pending_events
 from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
 from factory.lib.probe import probe_providers
 
@@ -184,9 +186,29 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
             decision = validate_report("intake", path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
             if decision == "DECISION: ACCEPT":
                 print(factory("route", job_id).stdout.strip(), flush=True)
-                advance(job, "spec")
+                refreshed = load(job_id)
+                intake = refreshed.get("intake") or {}
+                grill_label = (CONFIG.get("labels") or {}).get("grill", "factory:grill")
+                needs_grill = (
+                    intake.get("risk") == "high"
+                    or intake.get("complexity") == "high"
+                    or grill_label in (refreshed.get("issue_labels") or [])
+                )
+                if needs_grill:
+                    advance(refreshed, "grill")
+                    grill_path = folder / "grill.md"
+                    if not grill_path.is_file():
+                        atomic_write(
+                            grill_path,
+                            run_stage(load(job_id), folder, "grill", grill_path.name, availability, profile, unhealthy),
+                        )
+                    factory("job", "sync", job_id)
+                    return
+                advance(refreshed, "spec")
             else:
                 advance(job, "needs-info" if decision == "DECISION: NEEDS-INFO" else "rejected")
+        elif stage == "grill":
+            return
         elif stage == "spec":
             path = folder / "spec.md"
             if not path.is_file():
@@ -243,6 +265,36 @@ def queue():
         yield action, int(issue), job_id, stage, note
 
 
+def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]) -> int:
+    """Drain pending dashboard events.jsonl across all jobs."""
+    if not JOBS.is_dir():
+        return 0
+    drained = 0
+    for folder in sorted(JOBS.iterdir()):
+        job_file = folder / "job.json"
+        if not job_file.is_file():
+            continue
+        job = json.loads(job_file.read_text(encoding="utf-8"))
+        handled = int(job.get("events_handled") or 0)
+        if not read_pending_events(folder, handled):
+            continue
+
+        def _run_role(role: str, output_file: str, extra_context=None, _folder=folder, _job_id=job["id"]) -> str:
+            cur = load(_job_id)
+            report = run_stage(cur, _folder, role, output_file, availability, profile, unhealthy)
+            if role == "grill":
+                atomic_write(_folder / "grill.md", report)
+            return report
+
+        def _job_cmd(subcmd: str, *cmd_args: str, stdin: str | None = None):
+            return factory("job", subcmd, *cmd_args, stdin=stdin)
+
+        drain_job_events(job, folder, run_role_fn=_run_role, job_cmd_fn=_job_cmd)
+        factory("job", "sync", job["id"])
+        drained += 1
+    return drained
+
+
 def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
     availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
     avail_summary = ", ".join(
@@ -257,6 +309,7 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
     failed = set()
     touched = set()
     unhealthy: set[tuple[str, str]] = set()
+    drain_all_events(availability, profile, unhealthy)
     concurrency = int(CONFIG.get("concurrency", 1))
     if concurrency < 1:
         raise FactoryError("concurrency must be at least one")
@@ -302,6 +355,8 @@ def main() -> int:
     run = sub.add_parser("run", help="run one issue or drain the queue")
     run.add_argument("issue", nargs="?", type=int)
     run.add_argument("--auto-merge", action="store_true", help="allow the factory to merge approved PRs")
+    run.add_argument("--watch", action="store_true", help="keep watching for dashboard events.jsonl and queue updates")
+    run.add_argument("--dashboard", action="store_true", help="launch the local Node.js dashboard server alongside run")
     run.add_argument(
         "--profile",
         choices=("balanced", "fast", "quality"),
@@ -319,14 +374,34 @@ def main() -> int:
         print(json.dumps(probe_providers(CONFIG, cache_path=cache), indent=2))
         return 0
 
-    with run_lock():
-        if args.action == "run":
+    if args.action == "run" and args.dashboard:
+        dash = BIN / "dashboard"
+        if dash.exists():
+            res = command(["node", str(dash), "--detach"], check=False)
+            if res.stdout.strip():
+                print(res.stdout.strip(), flush=True)
+
+    def _run_once() -> int:
+        with run_lock():
             if not shutil.which("gh"):
                 raise FactoryError("gh must be on PATH")
             if Path(git(REPO, "rev-parse", "--show-toplevel").strip()).resolve() != REPO:
                 raise FactoryError("install the factory at the target Git checkout's root")
             git(REPO, "remote", "get-url", "origin")
             return int(run_queue(args.issue, args.auto_merge, args.profile))
+
+    if args.action == "run" and args.watch:
+        try:
+            while True:
+                _run_once()
+                time.sleep(2.0)
+        except KeyboardInterrupt:
+            return 0
+
+    if args.action == "run":
+        return _run_once()
+
+    with run_lock():
         result = factory("job", args.action, str(args.issue), stdin=sys.stdin.read())
         print(result.stdout, end="")
     return 0

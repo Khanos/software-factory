@@ -70,7 +70,11 @@ files and implementation to the spec writer.
 Two or three sentences on the decision, citing the code you looked at.
 
 ## Questions
-For NEEDS-INFO only: numbered questions for the author.
+For NEEDS-INFO only: numbered questions for the author, followed by a fenced
+`json decisions` block with structured decision cards (each with `id`, `title`,
+`body`, `level` (`skim|check|careful|yours`), `levelReason`, `options` with
+`k`, `text`, `ratings` on `ux`/`correct`/`risk`/`cost`, and `rec`). The factory
+syncs the JSON block to the dashboard and strips it before posting to GitHub.
 ```
 
 - The five header lines come first, then a blank line. Write `COMPLEXITY`,

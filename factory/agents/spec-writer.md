@@ -22,10 +22,13 @@ worktree, and read job artifacts from `<job folder>/`.
 2. `<job folder>/intake.md`: intake's decision. **Its Scope is binding**: build
    the spec from it, not from the issue alone. When intake rescoped the issue,
    what it left out is out of scope.
-3. `AGENTS.md` (or `CLAUDE.md`) in the worktree: the project overview,
+3. `<job folder>/grill-decisions.md` (if present): decisions and glossary terms
+   settled during the pre-spec grill stage. **These decisions are binding**:
+   follow every locked decision and routine choice, and use the settled terms.
+4. `AGENTS.md` (or `CLAUDE.md`) in the worktree: the project overview,
    important paths, commands and conventions, and any doc it says to read
    before touching the area this feature lives in.
-4. The code the feature touches. Find the real files and components; don't
+5. The code the feature touches. Find the real files and components; don't
    guess at names.
 
 ## Output format (`spec.md`)

@@ -15,6 +15,12 @@ from factory.lib.adapters import (
     classify_error,
     parse_invocation_result,
 )
+from factory.lib.decisions import (
+    DecisionSchemaError,
+    extract_decisions_block,
+    extract_explore_block,
+    extract_visual_html,
+)
 from factory.lib.logging import append_routing_event, estimate_cost_usd
 from factory.lib.router import ExecutionTarget, RoutingError, resolve_stage
 
@@ -75,10 +81,25 @@ def validate_report(role: str, report: str, config: dict[str, Any]) -> str:
         valid = first in {"VERDICT: PASS", "VERDICT: CHANGES"}
     elif role == "approver":
         valid = first in {"APPROVE", "ESCALATE"}
+    elif role in {"grill", "visualizer", "explore"}:
+        valid = first.startswith("# ")
     else:
         valid = first.startswith("# ")
     if not valid or not re.search(r"^## Summary\s*$", report, re.MULTILINE):
         raise FactoryError(f"{role} returned an invalid report")
+    try:
+        if role in {"intake", "approver", "grill"}:
+            decisions = extract_decisions_block(report)
+            if role == "grill" and decisions is None:
+                raise FactoryError("grill report is missing a ```json decisions block")
+        elif role == "visualizer":
+            if extract_visual_html(report) is None:
+                raise FactoryError("visualizer report is missing a ```html visual block")
+        elif role == "explore":
+            if extract_explore_block(report) is None:
+                raise FactoryError("explore report is missing a ```json explore block")
+    except DecisionSchemaError as exc:
+        raise FactoryError(f"{role} returned invalid structured data: {exc}") from exc
     return report.strip() + "\n"
 
 
@@ -154,7 +175,13 @@ def execute_stage(
     circuit = unhealthy if unhealthy is not None else set()
     meta, body = load_role_prompt(repo, role)
     access = meta.get("access", "workspace-write" if role == "builder" else "read-only")
-    worktree = repo if role == "intake" else Path(job["worktree"])
+    raw_worktree = job.get("worktree")
+    if role == "intake" or not raw_worktree:
+        worktree = repo
+    elif access == "read-only" and not Path(raw_worktree).is_dir():
+        worktree = repo
+    else:
+        worktree = Path(raw_worktree)
     intake = job.get("intake") or {}
 
     try:

@@ -58,7 +58,10 @@ Two or three sentences.
 
 ## For the human
 Only when you escalate: the exact decision or check you need from them, and the
-files to look at.
+files to look at. Follow with a fenced `json decisions` block containing
+structured decision cards (`id`, `title`, `body`, `level`, `levelReason`,
+`options`, `rec`) so the operator can answer from the dashboard. The factory
+strips raw JSON before posting to GitHub.
 ```
 
 The first line must be exactly `APPROVE` or `ESCALATE`. On ESCALATE, the
