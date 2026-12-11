@@ -59,9 +59,9 @@ def build_invocation(
             "json",
             "--permission-mode",
             perm_mode,
-            "--model",
-            target.model,
         ]
+        if target.model and target.model != "default":
+            argv.extend(["--model", target.model])
         if supports_effort:
             argv.extend(["--effort", target.effort])
         return ProviderInvocation(
@@ -92,9 +92,9 @@ def build_invocation(
             str(schema_file),
             "-o",
             str(result_file),
-            "--model",
-            target.model,
         ]
+        if target.model and target.model != "default":
+            argv.extend(["--model", target.model])
         if supports_effort:
             argv.extend(["-c", f'model_reasoning_effort="{target.effort}"'])
         if kind == "openai-compat":
@@ -118,7 +118,9 @@ def build_invocation(
         )
 
     if kind == "gemini-cli":
-        argv = [binary, "--output-format", "json", "--model", target.model]
+        argv = [binary, "--output-format", "json"]
+        if target.model and target.model != "default":
+            argv.extend(["--model", target.model])
         if access == "workspace-write":
             argv.extend(["--approval-mode", "yolo"])
         else:
@@ -260,6 +262,8 @@ def parse_invocation_result(
 _ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("provider_rate_limit", re.compile(r"\b429\b|rate[\s_-]*limit|too many requests|resource[\s_-]*exhausted", re.I)),
     ("provider_quota", re.compile(r"insufficient[\s_-]*quota|quota[\s_-]*exceeded|billing|credit balance", re.I)),
+    ("provider_auth_deprecated", re.compile(r"no longer supported|please migrate to|GOOGLE_CLOUD_PROJECT", re.I)),
+    ("provider_model_unsupported", re.compile(r"not supported when using codex|model.*not supported|unsupported model|model_not_found|does not exist", re.I)),
     ("provider_auth", re.compile(r"\b401\b|\b403\b|unauthorized|invalid[\s_-]*api[\s_-]*key|not logged in|authentication failed", re.I)),
     ("provider_timeout", re.compile(r"timed[\s_-]*out|timeout|deadline[\s_-]*exceeded", re.I)),
     ("provider_outage", re.compile(r"\b50[0234]\b|overloaded|service unavailable|connection refused|econnrefused|network error", re.I)),

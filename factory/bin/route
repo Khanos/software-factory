@@ -9,11 +9,20 @@ in job.json with `job agents`. Prints the agent set.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-FACTORY = Path(__file__).resolve().parents[1]
+FACTORY_HOME = Path(__file__).resolve().parents[2]
+if str(FACTORY_HOME) not in sys.path:
+    sys.path.insert(0, str(FACTORY_HOME))
+
+from factory.lib.paths import resolve_factory_home, resolve_jobs_dir
+
+REPO = resolve_factory_home()
+FACTORY = REPO / "factory"
+JOBS = resolve_jobs_dir(factory_home=REPO)
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 
 
@@ -27,10 +36,13 @@ def main(argv):
         die("usage: route <job-id>")
     job_id = argv[0]
     job_bin = str(FACTORY / "bin" / "job")
-    res = subprocess.run([job_bin, "sync", job_id], capture_output=True, text=True)
+    env = dict(os.environ)
+    env["FACTORY_HOME"] = str(REPO)
+    env["FACTORY_JOBS_DIR"] = str(JOBS)
+    res = subprocess.run([job_bin, "sync", job_id], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         die(res.stderr.strip())
-    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
+    job = json.loads((JOBS / job_id / "job.json").read_text())
     intake = job["intake"] or die(f"{job_id} has no intake.md")
     risk = CONFIG["routing"].get(intake["risk"]) or die(
         f"risk {intake['risk']!r} isn't in config.json routing ({', '.join(CONFIG['routing'])})")
@@ -41,7 +53,7 @@ def main(argv):
             die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(CONFIG['surface_reviewers'])})")
         reviewers.update(extra)
     agents = {"reviewers": reviewers}
-    res = subprocess.run([job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True)
+    res = subprocess.run([job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         die(res.stderr.strip())
     print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" for k, v in reviewers.items()))

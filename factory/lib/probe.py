@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -66,6 +67,88 @@ def _parse_model_ids(payload: Any) -> list[str]:
     if isinstance(payload, list):
         return [str(item) for item in payload if isinstance(item, str)]
     return []
+
+
+_AUTH_DEPRECATED_RE = re.compile(r"no longer supported|please migrate to|GOOGLE_CLOUD_PROJECT", re.I)
+_MODEL_UNSUPPORTED_RE = re.compile(r"not supported when using codex|model.*not supported|unsupported model|model_not_found", re.I)
+_AUTH_FAILED_RE = re.compile(r"\b401\b|\b403\b|unauthorized|invalid[\s_-]*api[\s_-]*key|not logged in|authentication failed", re.I)
+
+
+def _first_error_line(stdout: str, stderr: str) -> str:
+    for text in (stderr, stdout):
+        for line in (text or "").splitlines():
+            clean = line.strip()
+            if clean:
+                return clean[:180]
+    return "health check failed"
+
+
+def _expand_health_cmd(template: list[str], model: str | None) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(template):
+        tok = template[i]
+        if tok == "--model" and i + 1 < len(template) and template[i + 1] == "{model}":
+            if model and model != "default":
+                out.extend(["--model", model])
+            i += 2
+            continue
+        out.append(tok.replace("{model}", model or ""))
+        i += 1
+    return out
+
+
+def _run_health_checks(
+    pcfg: dict[str, Any],
+    models: list[str],
+    *,
+    run_cmd: Callable[[list[str], float], tuple[int, str, str]],
+    timeout: float,
+) -> tuple[bool, str, list[str]]:
+    """Run optional provider/model health check. Returns (available, reason, supported_models)."""
+    health_cmd = pcfg.get("health_check")
+    if not health_cmd:
+        return bool(models), "ok" if models else "no_models_configured", models
+
+    template = list(health_cmd)
+    per_model = any("{model}" in tok for tok in template)
+    if not per_model:
+        code, stdout, stderr = run_cmd(template, timeout)
+        if code == 0:
+            return bool(models), "ok" if models else "no_models_configured", models
+        combined = f"{stderr}\n{stdout}"
+        detail = _first_error_line(stdout, stderr)
+        if _AUTH_DEPRECATED_RE.search(combined):
+            return False, f"auth_deprecated: {detail}", []
+        if _AUTH_FAILED_RE.search(combined):
+            return False, f"auth_failed: {detail}", []
+        if _MODEL_UNSUPPORTED_RE.search(combined):
+            return False, f"model_unsupported: {detail}", []
+        return False, f"health_check_failed: {detail}", []
+
+    supported: list[str] = []
+    last_detail = ""
+    for model in models:
+        cmd = _expand_health_cmd(template, model)
+        code, stdout, stderr = run_cmd(cmd, timeout)
+        if code == 0:
+            supported.append(model)
+            continue
+        combined = f"{stderr}\n{stdout}"
+        detail = _first_error_line(stdout, stderr)
+        last_detail = detail
+        if _AUTH_DEPRECATED_RE.search(combined):
+            return False, f"auth_deprecated: {detail}", []
+        if _AUTH_FAILED_RE.search(combined):
+            return False, f"auth_failed: {detail}", []
+        # Model-specific rejection: filter this model out and keep testing remaining models
+        if _MODEL_UNSUPPORTED_RE.search(combined):
+            continue
+        continue
+
+    if supported:
+        return True, "ok", supported
+    return False, f"model_unsupported: {last_detail or 'no models passed health check'}", []
 
 
 def _probe_live_models(
@@ -224,11 +307,17 @@ def probe_providers(
             }
             continue
 
+        avail, reason, verified_models = _run_health_checks(
+            pcfg,
+            catalog_models,
+            run_cmd=run_cmd,
+            timeout=timeout,
+        )
         providers_result[name] = {
-            "available": bool(catalog_models),
-            "reason": "ok" if catalog_models else "no_models_configured",
-            "source": "catalog",
-            "models": catalog_models,
+            "available": avail,
+            "reason": reason,
+            "source": "health_check" if pcfg.get("health_check") else "catalog",
+            "models": verified_models,
         }
 
     snapshot = {

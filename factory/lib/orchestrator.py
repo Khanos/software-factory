@@ -187,11 +187,13 @@ def execute_stage(
     circuit = unhealthy if unhealthy is not None else set()
     meta, body = load_role_prompt(repo, role)
     access = meta.get("access", "workspace-write" if role == "builder" else "read-only")
+    target_repos = job.get("target_repos") or []
+    primary_repo = Path(target_repos[0]["path"]) if target_repos and target_repos[0].get("path") else repo
     raw_worktree = job.get("worktree")
     if role == "intake" or not raw_worktree:
-        worktree = repo
+        worktree = primary_repo
     elif access == "read-only" and not Path(raw_worktree).is_dir():
-        worktree = repo
+        worktree = primary_repo
     else:
         worktree = Path(raw_worktree)
     intake = job.get("intake") or {}

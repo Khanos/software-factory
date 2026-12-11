@@ -5,7 +5,7 @@
   "merge_method": "merge",
   "default_profile": "balanced",
   "probe": {
-    "timeout_seconds": 5,
+    "timeout_seconds": 15,
     "cache_ttl_seconds": 300
   },
   "providers": {
@@ -27,7 +27,12 @@
       "auth_env_any": ["OPENAI_API_KEY"],
       "auth_paths": ["~/.codex"],
       "supports_effort": true,
+      "health_check": [
+        "codex", "-a", "never", "exec", "--ephemeral", "--skip-git-repo-check",
+        "--sandbox", "read-only", "--model", "{model}", "Reply with OK"
+      ],
       "models": [
+        "default",
         "gpt-5.4",
         "gpt-5.4-mini"
       ]
@@ -38,6 +43,9 @@
       "auth_env_any": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
       "auth_paths": ["~/.gemini"],
       "supports_effort": false,
+      "health_check": [
+        "gemini", "-p", "Reply with OK", "--output-format", "json"
+      ],
       "models": [
         "gemini-2.5-pro",
         "gemini-2.5-flash"
@@ -58,17 +66,20 @@
   "tiers": {
     "fast": [
       { "provider": "claude", "model": "claude-haiku-5-5" },
+      { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4-mini" },
       { "provider": "gemini", "model": "gemini-2.5-flash" },
       { "provider": "openai-compat", "model": "qwen3-coder" }
     ],
     "standard": [
       { "provider": "claude", "model": "claude-sonnet-5-5" },
+      { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4" },
       { "provider": "gemini", "model": "gemini-2.5-pro" }
     ],
     "frontier": [
       { "provider": "claude", "model": "claude-opus-5-5" },
+      { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4" },
       { "provider": "gemini", "model": "gemini-2.5-pro" }
     ]

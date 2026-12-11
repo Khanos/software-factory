@@ -127,6 +127,26 @@ class TestAdapters(unittest.TestCase):
         self.assertEqual(classify_error(1, "", "insufficient_quota"), ("provider_quota", True))
         self.assertEqual(classify_error(0, "", "", invalid_report=True), ("task_invalid_report", False))
 
+    def test_default_model_omits_model_flag_and_classifies_unsupported_and_deprecated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inv = build_invocation(
+                {"kind": "codex-cli", "binary": "codex", "supports_effort": True},
+                ExecutionTarget(provider="codex", model="default", tier="standard", effort="medium"),
+                access="read-only",
+                worktree=Path(tmp),
+                scratch_dir=Path(tmp),
+            )
+            self.assertNotIn("--model", inv.argv)
+
+        self.assertEqual(
+            classify_error(1, "", "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account."),
+            ("provider_model_unsupported", True),
+        )
+        self.assertEqual(
+            classify_error(1, "", "This client is no longer supported for Gemini Code Assist for individuals."),
+            ("provider_auth_deprecated", True),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

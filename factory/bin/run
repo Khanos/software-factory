@@ -37,8 +37,9 @@ from factory.lib.paths import job_worktree_path, resolve_factory_home, resolve_j
 from factory.lib.probe import probe_providers
 
 REPO = resolve_factory_home()
+CALLER_CWD = Path.cwd().resolve()
 FACTORY = REPO / "factory"
-JOBS = resolve_jobs_dir(factory_home=REPO)
+JOBS = resolve_jobs_dir(cwd=CALLER_CWD, factory_home=REPO)
 BIN = FACTORY / "bin"
 CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
 BASE = CONFIG["base_branch"]
@@ -47,8 +48,24 @@ CIRCUIT_LOCK = Lock()
 ACTIVE_STAGES = {"intake", "spec", "build", "gate", "review", "approve"}
 
 
-def command(args, *, cwd=REPO, check=True, stdin=None):
-    result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, input=stdin)
+def _factory_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env["FACTORY_HOME"] = str(REPO)
+    env["FACTORY_JOBS_DIR"] = str(JOBS)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def command(args, *, cwd=REPO, check=True, stdin=None, env=None):
+    result = subprocess.run(
+        args,
+        cwd=cwd,
+        env=_factory_env(env),
+        text=True,
+        capture_output=True,
+        input=stdin,
+    )
     if check and result.returncode:
         raise FactoryError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()}")
     return result
@@ -387,7 +404,7 @@ def start_task(
         create_args += ["--title", title]
     for r in repo_args or []:
         create_args += ["--repo", r]
-    job_id = factory(*create_args, stdin=text).stdout.strip()
+    job_id = factory(*create_args, cwd=CALLER_CWD, stdin=text).stdout.strip()
     job = load(job_id)
 
     target_repos = job.get("target_repos") or []

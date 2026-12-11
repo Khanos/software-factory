@@ -192,6 +192,55 @@ class TestOnDemandAndMultiRepo(unittest.TestCase):
         self.assertIn("'design.md'", html)
         self.assertIn("'pr-ready'", html)
 
+    def test_global_start_from_external_repo_uses_consistent_jobs_dir_and_targets_caller_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_home = root / "factory-home"
+            fake_home.mkdir()
+            # Symlink factory/ into fake_home so fake_home/factory/config.json exists,
+            # while fake_home/jobs is a clean isolated global JOBS_DIR.
+            (fake_home / "factory").symlink_to(REPO / "factory")
+
+            caller_repo = root / "lofi-animator"
+            caller_repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=caller_repo, check=True, capture_output=True)
+
+            env = {k: v for k, v in os.environ.items() if k != "FACTORY_JOBS_DIR"}
+            env["FACTORY_HOME"] = str(fake_home)
+
+            # Run a small driver in caller_repo that loads factory/bin/run and executes create-task + route
+            driver = (
+                "import importlib.machinery, importlib.util, json\n"
+                "from pathlib import Path\n"
+                f"p = Path({str(fake_home / 'factory' / 'bin' / 'run')!r})\n"
+                "loader = importlib.machinery.SourceFileLoader('run_mod', str(p))\n"
+                "spec = importlib.util.spec_from_loader('run_mod', loader)\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "loader.exec_module(mod)\n"
+                "jid = mod.factory('job', 'create-task', '--title', 'Add beat sync', cwd=mod.CALLER_CWD, stdin='Sync beat').stdout.strip()\n"
+                "job = mod.load(jid)\n"
+                "intake = mod.JOBS / jid / 'intake.md'\n"
+                "intake.write_text('DECISION: ACCEPT\\nCOMPLEXITY: low\\nRISK: low\\nSURFACES: none\\nRESCOPED: no\\n\\n## Summary\\n- ok\\n', encoding='utf-8')\n"
+                "mod.factory('route', jid)\n"
+                "final = mod.load(jid)\n"
+                "print(json.dumps({'jobs_dir': str(mod.JOBS), 'job_id': jid, 'target_repos': final['target_repos'], 'agents': final['agents']}))\n"
+            )
+            res = subprocess.run(
+                ["python3", "-c", driver],
+                cwd=caller_repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout.strip())
+            self.assertEqual(Path(out["jobs_dir"]).resolve(), (fake_home / "jobs").resolve())
+            self.assertTrue((fake_home / "jobs" / out["job_id"] / "job.json").is_file())
+            self.assertEqual(len(out["target_repos"]), 1)
+            self.assertEqual(Path(out["target_repos"][0]["path"]).resolve(), caller_repo.resolve())
+            self.assertEqual(out["agents"], {"reviewers": {"code": "fast"}})
+
 
 if __name__ == "__main__":
     unittest.main()
