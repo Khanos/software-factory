@@ -188,6 +188,51 @@ class TestEventsDrainer(unittest.TestCase):
             self.assertEqual(len(q1["thread"]), 2)
             self.assertEqual(q1["thread"][1]["text"], "Sessions need shared store.")
 
+    def test_needs_human_card_answer_routes_to_feedback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "005-nh"
+            job_dir.mkdir()
+            grill_state = {
+                "agent": {"status": "waiting", "handled": 0},
+                "terms": [],
+                "visual": None,
+                "questions": [
+                    {
+                        "id": "q1",
+                        "round": 1,
+                        "status": "open",
+                        "title": "Keep legacy route?",
+                        "options": [{"k": "A", "text": "Yes"}, {"k": "B", "text": "Drop it"}],
+                        "rec": {"option": "A", "why": "Safe."},
+                        "thread": [],
+                    }
+                ],
+                "superseded": [],
+            }
+            (job_dir / "grill.json").write_text(json.dumps(grill_state), encoding="utf-8")
+            self._write_events(
+                job_dir,
+                [
+                    {
+                        "type": "send",
+                        "seq": 1,
+                        "at": "2026-12-11T10:05:00Z",
+                        "actions": [{"q": "q1", "type": "answer", "kind": "option", "option": "B"}],
+                    }
+                ],
+            )
+            cmd_calls = []
+            job = {"id": "005-nh", "stage": "needs-human", "events_handled": 0}
+            drain_job_events(
+                job,
+                job_dir,
+                run_role_fn=lambda *a, **kw: "",
+                job_cmd_fn=lambda *a, **kw: cmd_calls.append((a, kw)),
+            )
+            self.assertEqual(len(cmd_calls), 1)
+            self.assertEqual(cmd_calls[0][0], ("feedback", "005-nh"))
+            self.assertIn("Q1", cmd_calls[0][1]["stdin"])
+
 
 if __name__ == "__main__":
     unittest.main()

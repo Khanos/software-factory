@@ -36,7 +36,11 @@ if str(REPO) not in sys.path:
 from factory.lib.decisions import (
     DecisionSchemaError,
     extract_decisions_block,
+    load_grill_state,
+    merge_decisions_into_grill,
     render_grill_decisions_md,
+    save_grill_state,
+    should_grill as _should_grill,
     strip_decisions_block,
 )
 from factory.lib.logging import estimate_cost_usd, read_routing_events, summarize_routing
@@ -60,7 +64,7 @@ TRANSITIONS = {
     "review": {"approve", "build", "needs-human"},
     "approve": {"merging", "needs-human"},
     "merging": {"needs-human"},
-    "needs-human": {"build", "rejected"},
+    "needs-human": {"build", "merging", "rejected"},
 }
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
@@ -254,75 +258,7 @@ def comment_answer(kind, number, body):
 
 
 def should_grill(job, issue_labels=None):
-    """True when intake rated high risk/complexity or the issue carries the grill label."""
-    intake = job.get("intake") or {}
-    if intake.get("risk") == "high" or intake.get("complexity") == "high":
-        return True
-    labels = set(issue_labels if issue_labels is not None else (job.get("issue_labels") or []))
-    return LABELS.get("grill", "factory:grill") in labels
-
-
-def load_grill_state(d):
-    path = d / "grill.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {
-        "agent": {"status": "waiting", "since": now(), "handled": 0},
-        "note": None,
-        "terms": [],
-        "questions": [],
-        "visual": None,
-        "superseded": [],
-        "done": False,
-        "skipped": False,
-    }
-
-
-def save_grill_state(d, state):
-    path = d / "grill.json"
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-
-
-def merge_decisions_into_grill(d, payload):
-    """Merge structured decision cards from a report into grill.json without losing existing answers or threads."""
-    state = load_grill_state(d)
-    if payload.get("axes"):
-        state["axes"] = payload["axes"]
-    if "note" in payload:
-        state["note"] = payload["note"]
-    if "done" in payload:
-        state["done"] = bool(payload["done"])
-    existing_terms = {t["term"]: idx for idx, t in enumerate(state.get("terms") or [])}
-    for term in payload.get("terms") or []:
-        if term["term"] in existing_terms:
-            state["terms"][existing_terms[term["term"]]] = term
-        else:
-            state.setdefault("terms", []).append(term)
-            existing_terms[term["term"]] = len(state["terms"]) - 1
-    existing_q = {q["id"]: idx for idx, q in enumerate(state.get("questions") or [])}
-    for q in payload.get("questions") or []:
-        qid = q["id"]
-        if qid in existing_q:
-            cur = state["questions"][existing_q[qid]]
-            for k, v in q.items():
-                if k not in {"status", "answer", "thread", "explore"}:
-                    cur[k] = v
-        else:
-            entry = {
-                "status": "open",
-                "deps": [],
-                "options": [],
-                "thread": [],
-                "durable": False,
-                "updated": False,
-                **q,
-            }
-            state.setdefault("questions", []).append(entry)
-            existing_q[qid] = len(state["questions"]) - 1
-    save_grill_state(d, state)
-    return state
+    return _should_grill(job, issue_labels=issue_labels, grill_label=LABELS.get("grill", "factory:grill"))
 
 
 def label(kind, number, add=None, remove=None):
@@ -410,7 +346,7 @@ def sync(job):
             except DecisionSchemaError:
                 payload = None
             if payload is not None:
-                merge_decisions_into_grill(d, payload)
+                save_grill_state(d, merge_decisions_into_grill(load_grill_state(d), payload))
     grill_path = d / "grill.json"
     if grill_path.exists():
         grill_handled = int((json.loads(grill_path.read_text(encoding="utf-8")).get("agent") or {}).get("handled") or 0)
@@ -598,6 +534,9 @@ def advance(job, stage):
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
 
+    elif old == "needs-human" and stage == "merging":
+        label("issue", job["issue"], remove=LABELS["needs_human"])
+
     elif old == "needs-human":
         feedback = sorted(d.glob("feedback-*.md"))
         require(feedback and feedback[-1].stat().st_mtime > (d / "decision.md").stat().st_mtime,
@@ -719,10 +658,10 @@ def cmd_queue():
 
 def cmd_merge(job):
     sync(job)
-    if job["stage"] == "approve":
+    if job["stage"] in {"approve", "needs-human"}:
         save(advance(job, "merging"))
     if job["stage"] != "merging":
-        die(f"{job['id']} is in {job['stage']}, not approve or merging")
+        die(f"{job['id']} is in {job['stage']}, not approve, needs-human, or merging")
     if job["pr"] and pr_state(job) == "MERGED":
         save(advance(sync(job), "merged"))
         print(f"{job['id']}: merged PR #{job['pr']}")

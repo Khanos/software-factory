@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 from typing import Any
 
@@ -263,3 +265,81 @@ def render_grill_decisions_md(grill_state: dict[str, Any], issue_number: int, is
             lines.append(f"- **{q['title']} ({q['id'].upper()}):** Deferred during grill.")
 
     return "\n".join(lines).strip() + "\n"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def default_visual_state(kind: str = "prototype") -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "version": 0,
+        "stale": False,
+        "drawing": None,
+        "queued": [],
+        "thread": [],
+    }
+
+
+def load_grill_state(job_dir: Path) -> dict[str, Any]:
+    path = job_dir / "grill.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {
+        "agent": {"status": "waiting", "since": _now_iso(), "handled": 0},
+        "note": None,
+        "terms": [],
+        "questions": [],
+        "visual": None,
+        "superseded": [],
+        "done": False,
+        "skipped": False,
+    }
+
+
+def save_grill_state(job_dir: Path, state: dict[str, Any]) -> None:
+    path = job_dir / "grill.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def merge_decisions_into_grill(state: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Merge structured decision cards into a grill state dict without losing answers or threads."""
+    if payload.get("axes"):
+        state["axes"] = payload["axes"]
+    if "note" in payload:
+        state["note"] = payload["note"]
+    if "done" in payload:
+        state["done"] = bool(payload["done"])
+    existing_terms = {t["term"]: i for i, t in enumerate(state.get("terms") or [])}
+    for term in payload.get("terms") or []:
+        if term["term"] in existing_terms:
+            state["terms"][existing_terms[term["term"]]] = term
+        else:
+            state.setdefault("terms", []).append(term)
+            existing_terms[term["term"]] = len(state["terms"]) - 1
+    existing_q = {q["id"]: i for i, q in enumerate(state.get("questions") or [])}
+    for q in payload.get("questions") or []:
+        qid = q["id"]
+        if qid in existing_q:
+            cur = state["questions"][existing_q[qid]]
+            for k, v in q.items():
+                if k not in {"status", "answer", "thread", "explore"}:
+                    cur[k] = v
+        else:
+            state.setdefault("questions", []).append(
+                {"status": "open", "deps": [], "options": [], "thread": [], "durable": False, "updated": False, **q}
+            )
+            existing_q[qid] = len(state["questions"]) - 1
+    return state
+
+
+def should_grill(job: dict[str, Any], issue_labels: list[str] | None = None, grill_label: str = "factory:grill") -> bool:
+    """True when intake rated high risk/complexity or the issue carries the grill label."""
+    intake = job.get("intake") or {}
+    if intake.get("risk") == "high" or intake.get("complexity") == "high":
+        return True
+    labels = set(issue_labels if issue_labels is not None else (job.get("issue_labels") or []))
+    return grill_label in labels

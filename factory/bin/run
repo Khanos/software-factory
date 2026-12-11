@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from factory.lib.decisions import should_grill
 from factory.lib.events import drain_job_events, read_pending_events
 from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
 from factory.lib.probe import probe_providers
@@ -108,7 +109,7 @@ def publish(job) -> None:
         ])
 
 
-def run_stage(job, folder: Path, role: str, output_file: str, availability, profile: str, unhealthy: set):
+def run_stage(job, folder: Path, role: str, output_file: str, availability, profile: str, unhealthy: set, extra_context=None):
     with CIRCUIT_LOCK:
         local_unhealthy = set(unhealthy)
     try:
@@ -122,6 +123,7 @@ def run_stage(job, folder: Path, role: str, output_file: str, availability, prof
             output_file=output_file,
             profile=profile,
             unhealthy=local_unhealthy,
+            extra_context=extra_context,
             log_fn=lambda msg: print(msg, flush=True),
         )
     finally:
@@ -187,14 +189,8 @@ def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy
             if decision == "DECISION: ACCEPT":
                 print(factory("route", job_id).stdout.strip(), flush=True)
                 refreshed = load(job_id)
-                intake = refreshed.get("intake") or {}
                 grill_label = (CONFIG.get("labels") or {}).get("grill", "factory:grill")
-                needs_grill = (
-                    intake.get("risk") == "high"
-                    or intake.get("complexity") == "high"
-                    or grill_label in (refreshed.get("issue_labels") or [])
-                )
-                if needs_grill:
+                if should_grill(refreshed, grill_label=grill_label):
                     advance(refreshed, "grill")
                     grill_path = folder / "grill.md"
                     if not grill_path.is_file():
@@ -281,7 +277,7 @@ def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]]
 
         def _run_role(role: str, output_file: str, extra_context=None, _folder=folder, _job_id=job["id"]) -> str:
             cur = load(_job_id)
-            report = run_stage(cur, _folder, role, output_file, availability, profile, unhealthy)
+            report = run_stage(cur, _folder, role, output_file, availability, profile, unhealthy, extra_context=extra_context)
             if role == "grill":
                 atomic_write(_folder / "grill.md", report)
             return report
@@ -309,6 +305,8 @@ def run_queue(issue: int | None, auto_merge: bool, profile: str) -> bool:
     failed = set()
     touched = set()
     unhealthy: set[tuple[str, str]] = set()
+    # Reconcile merged PRs / GitHub state first so stale dashboard events are marked superseded.
+    list(queue())
     drain_all_events(availability, profile, unhealthy)
     concurrency = int(CONFIG.get("concurrency", 1))
     if concurrency < 1:

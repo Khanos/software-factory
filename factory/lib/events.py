@@ -8,9 +8,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from factory.lib.decisions import (
+    default_visual_state,
     extract_decisions_block,
     extract_explore_block,
     extract_visual_html,
+    load_grill_state,
+    merge_decisions_into_grill,
+    save_grill_state,
 )
 
 
@@ -22,26 +26,6 @@ def _atomic_write_text(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
-
-
-def load_grill_state(job_dir: Path) -> dict[str, Any]:
-    path = job_dir / "grill.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {
-        "agent": {"status": "waiting", "since": _now(), "handled": 0},
-        "note": None,
-        "terms": [],
-        "questions": [],
-        "visual": None,
-        "superseded": [],
-        "done": False,
-        "skipped": False,
-    }
-
-
-def save_grill_state(job_dir: Path, state: dict[str, Any]) -> None:
-    _atomic_write_text(job_dir / "grill.json", json.dumps(state, indent=2) + "\n")
 
 
 def read_pending_events(job_dir: Path, handled_seq: int) -> list[dict[str, Any]]:
@@ -60,35 +44,6 @@ def read_pending_events(job_dir: Path, handled_seq: int) -> list[dict[str, Any]]
         if int(ev.get("seq", 0)) > handled_seq:
             pending.append(ev)
     return pending
-
-
-def _merge_grill_payload(state: dict[str, Any], payload: dict[str, Any]) -> None:
-    if payload.get("axes"):
-        state["axes"] = payload["axes"]
-    if "note" in payload:
-        state["note"] = payload["note"]
-    if "done" in payload:
-        state["done"] = bool(payload["done"])
-    existing_terms = {t["term"]: i for i, t in enumerate(state.get("terms") or [])}
-    for term in payload.get("terms") or []:
-        if term["term"] in existing_terms:
-            state["terms"][existing_terms[term["term"]]] = term
-        else:
-            state.setdefault("terms", []).append(term)
-            existing_terms[term["term"]] = len(state["terms"]) - 1
-    existing_q = {q["id"]: i for i, q in enumerate(state.get("questions") or [])}
-    for q in payload.get("questions") or []:
-        qid = q["id"]
-        if qid in existing_q:
-            cur = state["questions"][existing_q[qid]]
-            for k, v in q.items():
-                if k not in {"status", "answer", "thread", "explore"}:
-                    cur[k] = v
-        else:
-            state.setdefault("questions", []).append(
-                {"status": "open", "deps": [], "options": [], "thread": [], "durable": False, "updated": False, **q}
-            )
-            existing_q[qid] = len(state["questions"]) - 1
 
 
 def _format_answer_text(q: dict[str, Any], action: dict[str, Any]) -> str:
@@ -123,14 +78,7 @@ def _run_visual_draw(
     notes: list[str],
     run_role_fn: Callable[..., str],
 ) -> None:
-    visual = state.get("visual") or {
-        "kind": "prototype",
-        "version": 0,
-        "stale": False,
-        "drawing": None,
-        "queued": [],
-        "thread": [],
-    }
+    visual = state.get("visual") or default_visual_state()
     state["visual"] = visual
     visual["stale"] = False
     visual["drawing"] = {"seq": seq, "since": _now()}
@@ -187,6 +135,7 @@ def drain_job_events(
         q_by_id = {q["id"]: q for q in state.get("questions") or []}
         grill_answered = False
         needs_info_answers: list[str] = []
+        needs_human_answers: list[str] = []
         visual_request_notes: list[str] = []
         requested_visual = False
 
@@ -215,6 +164,8 @@ def drain_job_events(
                     grill_answered = True
                 elif stage == "needs-info":
                     needs_info_answers.append(_format_answer_text(q, action))
+                elif stage == "needs-human":
+                    needs_human_answers.append(_format_answer_text(q, action))
 
             elif atype == "defer" and q is not None:
                 q["status"] = "deferred"
@@ -252,14 +203,7 @@ def drain_job_events(
                     if note_text:
                         visual_request_notes.append(note_text)
                         if visual is None:
-                            state["visual"] = {
-                                "kind": "prototype",
-                                "version": 0,
-                                "stale": False,
-                                "drawing": None,
-                                "queued": [],
-                                "thread": [],
-                            }
+                            state["visual"] = default_visual_state()
                         state["visual"].setdefault("thread", []).append({"who": "user", "text": note_text, "at": at})
 
             elif atype == "finish":
@@ -295,12 +239,17 @@ def drain_job_events(
             stage = "intake"
             job["stage"] = stage
 
+        if needs_human_answers and stage == "needs-human":
+            job_cmd_fn("feedback", job["id"], stdin="\n".join(needs_human_answers))
+            stage = "build"
+            job["stage"] = stage
+
         if grill_answered and stage == "grill":
             save_grill_state(job_dir, state)
             report = run_role_fn("grill", "grill.md", extra_context={"seq": seq})
             payload = extract_decisions_block(report)
             if payload:
-                _merge_grill_payload(state, payload)
+                merge_decisions_into_grill(state, payload)
 
         if requested_visual:
             _run_visual_draw(job_dir, state, seq, visual_request_notes, run_role_fn)

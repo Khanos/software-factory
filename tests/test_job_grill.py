@@ -47,6 +47,7 @@ class TestJobGrillAndSync(unittest.TestCase):
         job_mod = _load_job_mod()
         self.assertIn("grill", job_mod.TRANSITIONS["intake"])
         self.assertEqual(job_mod.TRANSITIONS["grill"], {"spec", "rejected"})
+        self.assertIn("merging", job_mod.TRANSITIONS["needs-human"])
         self.assertIn("grill", job_mod.WAITING)
 
     def test_should_grill_triggers_on_high_risk_complexity_or_label(self):

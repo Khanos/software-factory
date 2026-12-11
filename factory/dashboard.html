@@ -716,7 +716,8 @@ function renderDecisionsPane(job, grill) {
        <button class="btn" data-act-skip ${working ? 'disabled' : ''}>Skip to spec</button>
        <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Reject</button>`
     : job.stage === 'needs-human'
-      ? `<input class="t-in" id="human-feedback-in" placeholder="Feedback for another build round…">
+      ? `${stagedAnswers.size ? `<button class="btn primary" data-act-send ${working ? 'disabled' : ''}>Send answers (${stagedAnswers.size})</button>` : ''}
+         <input class="t-in" id="human-feedback-in" placeholder="Feedback for another build round…">
          <button class="btn primary" data-act-feedback ${working ? 'disabled' : ''}>Send feedback</button>
          <button class="btn" data-act-approve ${working ? 'disabled' : ''}>Approve &amp; merge</button>
          <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Reject</button>`
@@ -728,22 +729,38 @@ function renderDecisionsPane(job, grill) {
   $('d-decisions').innerHTML = `${note}${working ? '<p class="q-body">Agent is working…</p>' : ''}${cardsHtml}${useApi && stageControls ? `<div class="action-bar">${stageControls}</div>` : ''}`
 }
 
-function renderVisualPane(job, grill) {
+let lastVisualKey = ''
+
+async function renderVisualPane(job, grill) {
   const vis = grill?.visual
   const drawing = Boolean(vis?.drawing)
   const stale = Boolean(vis?.stale)
   const hasFile = Boolean(job.grill_summary?.has_visual)
   const ver = vis?.version || 0
-  const src = hasFile ? apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/visual?v=${ver}`) : ''
+  const canVisualize = ['grill', 'spec', 'needs-human'].includes(job.stage)
+  const threadHtml = (vis?.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
+  const visKey = `${job.id}:${ver}:${hasFile}:${drawing}:${stale}:${canVisualize}:${threadHtml.length}`
+  if (visKey === lastVisualKey) return
+  lastVisualKey = visKey
+
+  let srcdocAttr = ''
+  if (hasFile) {
+    try {
+      const html = await fetchText(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/visual?v=${ver}`))
+      srcdocAttr = ` srcdoc="${esc(html)}"`
+    } catch {}
+  }
+
   $('d-visual').innerHTML = `
     <div class="vis-bar">
-      <button class="btn primary" data-act-visualize ${drawing ? 'disabled' : ''}>${hasFile ? 'Regenerate' : 'Visualize'}</button>
+      ${canVisualize ? `<button class="btn primary" data-act-visualize ${drawing ? 'disabled' : ''}>${hasFile ? 'Regenerate' : 'Visualize'}</button>` : ''}
       ${drawing ? '<span class="q-lvl check">drawing…</span>' : ''}
       ${stale ? '<span class="q-lvl careful">out of date</span>' : ''}
       ${ver ? `<span class="q-id">v${ver}</span>` : ''}
     </div>
-    ${hasFile ? `<iframe class="vis-frame" sandbox="allow-scripts" src="${esc(src)}"></iframe>` : '<p class="q-body">No visual preview yet. Click Visualize to generate a prototype or architecture diagram.</p>'}
-    ${useApi ? `<div class="t-row" style="margin-top:10px">
+    ${hasFile && srcdocAttr ? `<iframe class="vis-frame" sandbox="allow-scripts"${srcdocAttr}></iframe>` : '<p class="q-body">No visual preview yet.' + (canVisualize ? ' Click Visualize to generate a prototype or architecture diagram.' : '') + '</p>'}
+    ${threadHtml ? `<div class="thread-box">${threadHtml}</div>` : ''}
+    ${useApi && canVisualize ? `<div class="t-row" style="margin-top:10px">
       <input class="t-in" id="vis-feedback-in" placeholder="Request a change to the visual…">
       <button class="btn" data-act-vis-feedback>Send visual feedback</button>
     </div>` : ''}
@@ -763,7 +780,7 @@ async function refreshDrawer() {
       if (res.ok) currentGrill = await res.json()
     } catch {}
     renderDecisionsPane(job, currentGrill)
-    renderVisualPane(job, currentGrill)
+    await renderVisualPane(job, currentGrill)
   }
 
   const base = useApi ? `/api/jobs/${encodeURIComponent(job.id)}/report/` : `jobs/${job.id}/`

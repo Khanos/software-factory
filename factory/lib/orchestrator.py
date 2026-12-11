@@ -111,6 +111,7 @@ def build_stage_prompt(
     role: str,
     output_file: str,
     body: str,
+    extra_context: dict[str, Any] | None = None,
 ) -> str:
     round_number = job["round"]
     port_offset = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}.get(role)
@@ -125,6 +126,10 @@ def build_stage_prompt(
         prior = f" Read round-{round_number - 1} checks and reviews before editing."
         if feedback:
             prior += f" Read {feedback.name} for user feedback."
+    ctx_block = ""
+    if extra_context:
+        import json as _json
+        ctx_block = f"\n\n## Request context\n```json\n{_json.dumps(extra_context, indent=2)}\n```\n"
     return (
         f"Job: {job['id']}. Job folder: {job_dir}/. Main checkout: {repo}. "
         f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{config['base_branch']}. "
@@ -134,6 +139,7 @@ def build_stage_prompt(
         "Do not change factory state, commit, push, or use GitHub tools. "
         "Only the builder may edit project files, and only in its job worktree.\n\n"
         + body
+        + ctx_block
     )
 
 
@@ -167,6 +173,7 @@ def execute_stage(
     output_file: str,
     profile: str = "balanced",
     unhealthy: set[tuple[str, str]] | None = None,
+    extra_context: dict[str, Any] | None = None,
     exec_fn: Callable[[ProviderInvocation, str], tuple[int, str, str]] = _default_exec,
     git_fn: Callable[[Path, str], str] = _default_git,
     log_fn: Callable[[str], None] | None = None,
@@ -198,7 +205,7 @@ def execute_stage(
     except RoutingError as exc:
         raise FactoryError(str(exc)) from exc
 
-    prompt = build_stage_prompt(repo, config, job, job_dir, role, output_file, body)
+    prompt = build_stage_prompt(repo, config, job, job_dir, role, output_file, body, extra_context=extra_context)
     candidate_dicts = [c.as_dict() for c in plan.candidates]
     probe_snapshot = {
         name: {
