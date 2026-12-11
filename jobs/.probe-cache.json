@@ -1,0 +1,31 @@
+{
+  "probed_at": 1797030590.6176963,
+  "providers": {
+    "claude": {
+      "available": false,
+      "reason": "binary_not_found",
+      "source": "local",
+      "models": []
+    },
+    "codex": {
+      "available": true,
+      "reason": "ok",
+      "source": "health_check",
+      "models": [
+        "default"
+      ]
+    },
+    "gemini": {
+      "available": false,
+      "reason": "auth_deprecated: Warning: Basic terminal detected (TERM=dumb). Visual rendering will be limited. For the best experience, use a terminal emulator with truecolor support.",
+      "source": "health_check",
+      "models": []
+    },
+    "openai-compat": {
+      "available": false,
+      "reason": "disabled",
+      "source": "config",
+      "models": []
+    }
+  }
+}

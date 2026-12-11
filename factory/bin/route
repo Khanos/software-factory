@@ -1,63 +1,42 @@
-#!/usr/bin/env python3
-"""Map intake's risk and surfaces to the job's agent set.
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
-Usage: route <job-id>
+import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
-Reads `risk` and `surfaces` from intake.md (through job.json), looks them up in
-config.json's `routing` and `surface_reviewers` tables, and records the result
-in job.json with `job agents`. Prints the agent set.
-"""
+const REPO = resolveFactoryHome();
+const FACTORY = path.join(REPO, "factory");
+const JOBS = resolveJobsDir({ factoryHome: REPO });
+const CONFIG = JSON.parse(fs.readFileSync(path.join(FACTORY, "config.json"), "utf-8"));
 
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
+function die(msg) {
+  process.stderr.write(`route: ${msg}\n`);
+  process.exit(1);
+}
 
-FACTORY_HOME = Path(__file__).resolve().parents[2]
-if str(FACTORY_HOME) not in sys.path:
-    sys.path.insert(0, str(FACTORY_HOME))
+const argv = process.argv.slice(2);
+if (argv.length !== 1) die("usage: route <job-id>");
+const jobId = argv[0];
+const jobBin = path.join(FACTORY, "bin", "job");
+const env = { ...process.env, FACTORY_HOME: REPO, FACTORY_JOBS_DIR: JOBS };
 
-from factory.lib.paths import resolve_factory_home, resolve_jobs_dir
+const syncRes = spawnSync(process.execPath, [jobBin, "sync", jobId], { encoding: "utf-8", env });
+if (syncRes.status !== 0) die((syncRes.stderr || "").trim());
 
-REPO = resolve_factory_home()
-FACTORY = REPO / "factory"
-JOBS = resolve_jobs_dir(factory_home=REPO)
-CONFIG = json.loads((FACTORY / "config.json").read_text())
+const job = JSON.parse(fs.readFileSync(path.join(JOBS, jobId, "job.json"), "utf-8"));
+if (!job.intake) die(`${jobId} has no intake.md`);
+const risk = CONFIG.routing?.[job.intake.risk];
+if (!risk) die(`risk ${JSON.stringify(job.intake.risk)} isn't in config.json routing`);
 
+const reviewers = { ...risk };
+for (const surface of job.intake.surfaces || []) {
+  const extra = CONFIG.surface_reviewers?.[surface];
+  if (!extra) die(`surface ${JSON.stringify(surface)} isn't in config.json surface_reviewers`);
+  Object.assign(reviewers, extra);
+}
 
-def die(msg):
-    print(f"route: {msg}", file=sys.stderr)
-    sys.exit(1)
-
-
-def main(argv):
-    if len(argv) != 1:
-        die("usage: route <job-id>")
-    job_id = argv[0]
-    job_bin = str(FACTORY / "bin" / "job")
-    env = dict(os.environ)
-    env["FACTORY_HOME"] = str(REPO)
-    env["FACTORY_JOBS_DIR"] = str(JOBS)
-    res = subprocess.run([job_bin, "sync", job_id], capture_output=True, text=True, env=env)
-    if res.returncode != 0:
-        die(res.stderr.strip())
-    job = json.loads((JOBS / job_id / "job.json").read_text())
-    intake = job["intake"] or die(f"{job_id} has no intake.md")
-    risk = CONFIG["routing"].get(intake["risk"]) or die(
-        f"risk {intake['risk']!r} isn't in config.json routing ({', '.join(CONFIG['routing'])})")
-    reviewers = dict(risk)
-    for surface in intake["surfaces"]:
-        extra = CONFIG["surface_reviewers"].get(surface)
-        if extra is None:
-            die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(CONFIG['surface_reviewers'])})")
-        reviewers.update(extra)
-    agents = {"reviewers": reviewers}
-    res = subprocess.run([job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True, env=env)
-    if res.returncode != 0:
-        die(res.stderr.strip())
-    print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" for k, v in reviewers.items()))
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])
+const agents = { reviewers };
+const agRes = spawnSync(process.execPath, [jobBin, "agents", jobId, JSON.stringify(agents)], { encoding: "utf-8", env });
+if (agRes.status !== 0) die((agRes.stderr || "").trim());
+console.log(`${jobId}: reviewers ${Object.entries(reviewers).map(([k, v]) => `${k} ${v}`).join(", ")}`);

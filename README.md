@@ -53,7 +53,7 @@ Install and configure `software-factory` from https://github.com/Khanos/software
    - Give me a short summary of: files created/modified, commands configured in `factory/checks.sh`, detected providers, and any remaining manual steps. Do not commit yet.
 ```
 
-**Requirements:** Git, Python 3.10+, Node.js (for `factory/bin/dashboard`), an authenticated GitHub CLI (`gh`) for opening PRs, and at least one supported provider CLI (`claude`, `codex`, or `gemini`).
+**Requirements:** Git, **Node.js 20+** (zero npm dependencies, zero Python required), an authenticated GitHub CLI (`gh`) for opening PRs, and at least one supported provider CLI (`claude`, `codex`, or `gemini`).
 
 ## Run the factory
 
@@ -127,7 +127,7 @@ factory/
   checks.sh                   your repo's checks (the installer fills it in)
   index.sh                    hash-gated pre-flight repo context indexer (writes factory/jobs/.repo-context.md)
   agents/                     provider-agnostic agent prompts (intake, grill, visualizer, explore, spec-writer, builder, reviewers, approver, retro)
-  lib/                        shared Python orchestration, routing, probing, context, decisions, events, and retro
+  lib/                        shared Node.js ESM orchestration, routing, probing, context, decisions, events, paths, and retro
   bin/run                     unified multi-provider orchestrator (`run`, `--watch`, `--dashboard`, `probe`, `feedback`, `reject`)
   bin/dashboard               interactive local Node.js dashboard server (`--open`, `--detach`, `--lan`)
   bin/job                     the only writer of job.json; refuses illegal moves; merges; triggers post-merge retro

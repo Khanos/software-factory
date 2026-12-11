@@ -6,5 +6,9 @@
 # watch modes, no prompts, nothing that rewrites files.
 set -euo pipefail
 
-python3 -m unittest discover -s tests -q
+node --test tests/*.test.mjs
 node --check factory/bin/dashboard
+node --check factory/bin/run
+node --check factory/bin/job
+node --check factory/bin/gate
+node --check factory/bin/route

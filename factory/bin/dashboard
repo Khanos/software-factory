@@ -1,22 +1,17 @@
 #!/usr/bin/env node
-"use strict";
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const crypto = require("crypto");
-const fs = require("fs");
-const http = require("http");
-const os = require("os");
-const path = require("path");
-const { spawn } = require("child_process");
+import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
-const FACTORY_HOME = process.env.FACTORY_HOME
-  ? path.resolve(process.env.FACTORY_HOME)
-  : path.resolve(__dirname, "..", "..");
-const REPO = FACTORY_HOME;
-const DEFAULT_JOBS_DIR = process.env.FACTORY_JOBS_DIR
-  ? path.resolve(process.env.FACTORY_JOBS_DIR)
-  : fs.existsSync(path.join(process.cwd(), "factory", "config.json"))
-    ? path.join(process.cwd(), "factory", "jobs")
-    : path.join(FACTORY_HOME, "jobs");
+const __filename = fileURLToPath(import.meta.url);
+const FACTORY_HOME = resolveFactoryHome();
+const DEFAULT_JOBS_DIR = resolveJobsDir({ factoryHome: FACTORY_HOME });
 const DASHBOARD_HTML = path.join(FACTORY_HOME, "factory", "dashboard.html");
 const SAFE_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -24,13 +19,7 @@ const VISUAL_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 function parseArgs(argv) {
-  const opts = {
-    jobsDir: DEFAULT_JOBS_DIR,
-    port: 5190,
-    lan: false,
-    open: false,
-    detach: false,
-  };
+  const opts = { jobsDir: DEFAULT_JOBS_DIR, port: 5190, lan: false, open: false, detach: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--jobs-dir" && argv[i + 1]) opts.jobsDir = path.resolve(argv[++i]);
@@ -47,8 +36,7 @@ function isLoopback(addr) {
 }
 
 function lanAddress() {
-  const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
+  for (const list of Object.values(os.networkInterfaces())) {
     for (const info of list || []) {
       if (info.family === "IPv4" && !info.internal) return info.address;
     }
@@ -57,23 +45,19 @@ function lanAddress() {
 }
 
 function openBrowser(url) {
-  const cmd =
-    process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
     child.unref();
-  } catch {
-    // Best-effort opener on headless machines.
-  }
+  } catch {}
 }
 
 function safeJobDir(jobsDir, jobId) {
   if (!SAFE_ID_RE.test(jobId) || jobId === "." || jobId === "..") return null;
   const resolved = path.resolve(jobsDir, jobId);
   const root = path.resolve(jobsDir) + path.sep;
-  if (!resolved.startsWith(root)) return null;
-  return resolved;
+  return resolved.startsWith(root) ? resolved : null;
 }
 
 function safeReportPath(jobDir, relPath) {
@@ -127,16 +111,16 @@ function listJobs(jobsDir) {
     const job = readJsonSafe(jobFile, null);
     if (!job) continue;
     const grill = readJsonSafe(path.join(dir, "grill.json"), null);
-    const questions = (grill && Array.isArray(grill.questions)) ? grill.questions : [];
+    const questions = Array.isArray(grill?.questions) ? grill.questions : [];
     const openCount = questions.filter((q) => q.status === "open" || q.status === "reopened").length;
     job.grill_summary = {
       open: openCount,
       total: questions.length,
-      agent_status: (grill && grill.agent && grill.agent.status) || "waiting",
-      handled: (grill && grill.agent && grill.agent.handled) || 0,
+      agent_status: grill?.agent?.status || "waiting",
+      handled: grill?.agent?.handled || 0,
       has_visual: fs.existsSync(path.join(dir, "visual.html")),
-      visual_stale: Boolean(grill && grill.visual && grill.visual.stale),
-      visual_drawing: Boolean(grill && grill.visual && grill.visual.drawing),
+      visual_stale: Boolean(grill?.visual?.stale),
+      visual_drawing: Boolean(grill?.visual?.drawing),
     };
     job.reports = listReports(dir);
     jobs.push(job);
@@ -153,21 +137,18 @@ function nextEventSeq(eventsPath) {
     try {
       const ev = JSON.parse(trimmed);
       if (typeof ev.seq === "number" && ev.seq > maxSeq) maxSeq = ev.seq;
-    } catch {
-      // Ignore partial line.
-    }
+    } catch {}
   }
   return maxSeq + 1;
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
-  const body = JSON.stringify(data);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     ...extraHeaders,
   });
-  res.end(body);
+  res.end(JSON.stringify(data));
 }
 
 function tokensEqual(a, b) {
@@ -233,24 +214,14 @@ function startServer(opts) {
         return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
       }
       const title = typeof body?.title === "string" ? body.title.trim() : "";
-      if (!title) {
-        return sendJson(res, 400, { error: "title is required" });
-      }
+      if (!title) return sendJson(res, 400, { error: "title is required" });
       const desc = typeof body?.body === "string" ? body.body.trim() : "";
       const extraLabels = Array.isArray(body?.labels) ? body.labels.filter((l) => typeof l === "string" && l.trim()) : [];
       const labels = Array.from(new Set(["factory", "factory:grill", ...extraLabels]));
       fs.mkdirSync(opts.jobsDir, { recursive: true });
       const reqPath = path.join(opts.jobsDir, "requests.jsonl");
       const seq = nextEventSeq(reqPath);
-      const entry = {
-        type: "start",
-        seq,
-        at: new Date().toISOString(),
-        title,
-        body: desc,
-        labels,
-      };
-      fs.appendFileSync(reqPath, JSON.stringify(entry) + "\n", "utf-8");
+      fs.appendFileSync(reqPath, JSON.stringify({ type: "start", seq, at: new Date().toISOString(), title, body: desc, labels }) + "\n", "utf-8");
       return sendJson(res, 200, { ok: true, seq, labels });
     }
 
@@ -258,19 +229,12 @@ function startServer(opts) {
       fs.mkdirSync(opts.jobsDir, { recursive: true });
       const reqPath = path.join(opts.jobsDir, "requests.jsonl");
       const seq = nextEventSeq(reqPath);
-      const entry = {
-        type: "sync",
-        seq,
-        at: new Date().toISOString(),
-      };
-      fs.appendFileSync(reqPath, JSON.stringify(entry) + "\n", "utf-8");
+      fs.appendFileSync(reqPath, JSON.stringify({ type: "sync", seq, at: new Date().toISOString() }) + "\n", "utf-8");
       return sendJson(res, 200, { ok: true, seq });
     }
 
     const match = pathname.match(/^\/api\/jobs\/([^/]+)(?:\/(.*))?$/);
-    if (!match) {
-      return sendJson(res, 404, { error: "not found" });
-    }
+    if (!match) return sendJson(res, 404, { error: "not found" });
 
     const jobId = match[1];
     const sub = match[2] || "";
@@ -294,26 +258,17 @@ function startServer(opts) {
         superseded: [],
         done: false,
       });
-      const lockPath = path.join(opts.jobsDir, ".watch-heartbeat");
       let listenerActive = false;
       try {
-        const stat = fs.statSync(lockPath);
+        const stat = fs.statSync(path.join(opts.jobsDir, ".watch-heartbeat"));
         listenerActive = Date.now() - stat.mtimeMs < 15000;
-      } catch {
-        listenerActive = false;
-      }
+      } catch {}
       grill.listener_active = listenerActive;
       return sendJson(res, 200, grill);
     }
 
     if (req.method === "GET" && sub === "drafts") {
-      const drafts = readJsonSafe(path.join(dir, "drafts.json"), {
-        answers: {},
-        freeText: {},
-        threads: {},
-        visualFeedback: "",
-      });
-      return sendJson(res, 200, drafts);
+      return sendJson(res, 200, readJsonSafe(path.join(dir, "drafts.json"), { answers: {}, freeText: {}, threads: {}, visualFeedback: "" }));
     }
 
     if (req.method === "PUT" && sub === "drafts") {
@@ -323,11 +278,9 @@ function startServer(opts) {
       } catch (err) {
         return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
       }
-      if (!body || typeof body !== "object") {
-        return sendJson(res, 400, { error: "drafts must be a JSON object" });
-      }
+      if (!body || typeof body !== "object") return sendJson(res, 400, { error: "drafts must be a JSON object" });
       const draftsPath = path.join(dir, "drafts.json");
-      const tmp = draftsPath + ".tmp";
+      const tmp = `${draftsPath}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + "\n", "utf-8");
       fs.renameSync(tmp, draftsPath);
       return sendJson(res, 200, { ok: true });
@@ -349,14 +302,9 @@ function startServer(opts) {
     }
 
     if (req.method === "GET" && sub.startsWith("report/")) {
-      const rel = sub.slice("report/".length);
-      const reportPath = safeReportPath(dir, rel);
-      if (!reportPath) {
-        return sendJson(res, 403, { error: "invalid report path" });
-      }
-      if (!fs.existsSync(reportPath)) {
-        return sendJson(res, 404, { error: "report not found" });
-      }
+      const reportPath = safeReportPath(dir, sub.slice("report/".length));
+      if (!reportPath) return sendJson(res, 403, { error: "invalid report path" });
+      if (!fs.existsSync(reportPath)) return sendJson(res, 404, { error: "report not found" });
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       return res.end(fs.readFileSync(reportPath, "utf-8"));
     }
@@ -373,14 +321,7 @@ function startServer(opts) {
       }
       const eventsPath = path.join(dir, "events.jsonl");
       const seq = nextEventSeq(eventsPath);
-      const event = {
-        type: "send",
-        seq,
-        at: new Date().toISOString(),
-        job: jobId,
-        actions: body.actions,
-      };
-      fs.appendFileSync(eventsPath, JSON.stringify(event) + "\n", "utf-8");
+      fs.appendFileSync(eventsPath, JSON.stringify({ type: "send", seq, at: new Date().toISOString(), job: jobId, actions: body.actions }) + "\n", "utf-8");
       return sendJson(res, 200, { ok: true, seq });
     }
 
@@ -406,8 +347,7 @@ function main() {
   if (opts.detach) {
     const childArgs = process.argv.slice(2).filter((a) => a !== "--detach");
     fs.mkdirSync(opts.jobsDir, { recursive: true });
-    const logPath = path.join(opts.jobsDir, "dashboard.log");
-    const out = fs.openSync(logPath, "a");
+    const out = fs.openSync(path.join(opts.jobsDir, "dashboard.log"), "a");
     const child = spawn(process.execPath, [__filename, ...childArgs], {
       detached: true,
       stdio: ["ignore", "pipe", out],

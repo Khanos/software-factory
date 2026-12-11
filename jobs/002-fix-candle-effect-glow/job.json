@@ -1,0 +1,90 @@
+{
+  "id": "002-fix-candle-effect-glow",
+  "issue": null,
+  "title": "Fix candle effect glow radius",
+  "issue_url": null,
+  "issue_labels": [
+    "factory:grill"
+  ],
+  "target_repos": [
+    {
+      "name": "lofi-animator",
+      "path": "/home/khanos/workspace/lofi-animator",
+      "base_branch": "main",
+      "pr_url": null,
+      "status": "pending"
+    }
+  ],
+  "pr": null,
+  "pr_url": null,
+  "prs": [],
+  "branch": "factory/002-fix-candle-effect-glow",
+  "worktree": "/home/khanos/workspace/software-factory/jobs/002-fix-candle-effect-glow/worktrees/lofi-animator",
+  "stage": "grill",
+  "round": 0,
+  "round_limit": 3,
+  "events_handled": 2,
+  "intake": {
+    "decision": "ACCEPT",
+    "rescoped": false,
+    "complexity": "medium",
+    "risk": "medium",
+    "surfaces": [
+      "ui"
+    ]
+  },
+  "agents": {
+    "reviewers": {
+      "code": "standard",
+      "ux": "standard",
+      "ui": "fast"
+    }
+  },
+  "routing": {
+    "stages": {
+      "intake": {
+        "provider": "codex",
+        "model": "default",
+        "effort": "medium",
+        "effort_applied": "medium",
+        "tier": "frontier",
+        "status": "ok",
+        "error_class": null,
+        "round": 0,
+        "attempts": 1,
+        "fallbacks": 0
+      },
+      "grill": {
+        "provider": "codex",
+        "model": "default",
+        "effort": "medium",
+        "effort_applied": "medium",
+        "tier": "standard",
+        "status": "ok",
+        "error_class": null,
+        "round": 0,
+        "attempts": 1,
+        "fallbacks": 0
+      },
+      "explore": {
+        "provider": "codex",
+        "model": "default",
+        "effort": "low",
+        "effort_applied": "low",
+        "tier": "fast",
+        "status": "ok",
+        "error_class": null,
+        "round": 0,
+        "attempts": 2,
+        "fallbacks": 0
+      }
+    },
+    "total_attempts": 4,
+    "total_fallbacks": 0
+  },
+  "gate": null,
+  "reviews": {},
+  "cost_usd": null,
+  "started": "2026-12-11T23:03:45Z",
+  "ended": "2026-12-11T23:05:01Z"
+}

@@ -1,0 +1,2 @@
+{"type":"send","seq":1,"at":"2026-12-11T23:08:01.168Z","job":"002-fix-candle-effect-glow","actions":[{"q":"q2","type":"explore"}]}
+{"type":"send","seq":2,"at":"2026-12-11T23:08:23.885Z","job":"002-fix-candle-effect-glow","actions":[{"q":"q2","type":"explore"}]}

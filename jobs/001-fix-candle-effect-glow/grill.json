@@ -1,0 +1,106 @@
+{
+  "agent": {
+    "status": "waiting",
+    "since": "2026-12-11T23:09:50Z",
+    "handled": 0
+  },
+  "note": null,
+  "terms": [
+    {
+      "term": "Glow Radius",
+      "def": "The distance in source pixels that Procedural Candle light can reach from its nominal light center, subject to the reviewed footprint and receiver coverage.",
+      "avoid": [
+        "glow radio"
+      ]
+    },
+    {
+      "term": "illumination footprint",
+      "def": "The reviewed, feathered area where candle light may affect artwork, with foreground exclusions and any enabled grayscale receiver mask applied.",
+      "avoid": []
+    }
+  ],
+  "questions": [
+    {
+      "status": "open",
+      "deps": [],
+      "options": [
+        {
+          "k": "A",
+          "text": "Offer an explicit upgrade on saved candles. The user can keep editing with the original glow or choose the improved glow for that layer.",
+          "ratings": {
+            "ux": "good",
+            "correct": "good",
+            "risk": "good",
+            "cost": "mixed"
+          }
+        },
+        {
+          "k": "B",
+          "text": "Switch on the first edit to Glow Radius or Glow Intensity. Explain the change beside those controls on saved candles.",
+          "ratings": {
+            "ux": "mixed",
+            "correct": "good",
+            "risk": "mixed",
+            "cost": "mixed"
+          }
+        }
+      ],
+      "thread": [],
+      "durable": true,
+      "updated": false,
+      "id": "q1",
+      "round": 1,
+      "title": "How should saved candles get the glow fix?",
+      "body": "New candles can use the improved glow by default. Existing candles must reproduce their saved output when reopened and rendered with their saved settings. What edit should switch an existing candle to the improved glow? Either choice keeps its saved flame motion and the existing footprint review rules.",
+      "level": "careful",
+      "levelReason": "The switch changes future renders of a saved layer and must survive portable save and reopen.",
+      "rec": {
+        "option": "A",
+        "why": "An explicit upgrade lets someone fix a candle already in their project and gives them control over when its appearance changes. Cost is the weakest axis because it adds a legacy-only editor action and a saved transition to test."
+      }
+    },
+    {
+      "status": "open",
+      "deps": [],
+      "options": [
+        {
+          "k": "A",
+          "text": "Require clearly greater reach on representative dark and midtone surfaces. Let the glow become subtle as surfaces approach white to preserve highlight color and texture.",
+          "ratings": {
+            "ux": "mixed",
+            "correct": "good",
+            "risk": "good",
+            "cost": "good"
+          }
+        },
+        {
+          "k": "B",
+          "text": "Also require visibly greater reach on representative near-white surfaces. Allow a gentle warm cast there while retaining texture and a smooth fade at the reviewed edge.",
+          "ratings": {
+            "ux": "good",
+            "correct": "good",
+            "risk": "mixed",
+            "cost": "mixed"
+          }
+        }
+      ],
+      "thread": [],
+      "durable": false,
+      "updated": false,
+      "id": "q2",
+      "round": 1,
+      "title": "How visible should candlelight be on near-white artwork?",
+      "body": "At a fixed Glow Intensity, a larger radius should visibly extend the light. Near-white surfaces have little room to brighten, so that extension can be difficult to see. Should those surfaces retain their existing highlight colors or show a warmer cast?",
+      "level": "check",
+      "levelReason": "This sets the visual acceptance bar for bright artwork and determines whether the glow may shift highlight colors.",
+      "rec": {
+        "option": "A",
+        "why": "This gives the radius a clear effect across much of an illustration while preserving the original highlights. UX is the weakest axis because a candle against an almost-white background may still look faint."
+      }
+    }
+  ],
+  "visual": null,
+  "superseded": [],
+  "done": false,
+  "skipped": false
+}

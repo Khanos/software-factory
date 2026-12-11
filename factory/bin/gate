@@ -1,141 +1,101 @@
-#!/usr/bin/env python3
-"""The deterministic gate: does the job's branch pass the repo's checks?
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
-Usage:
-  gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL
-  gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
-  gate --hook              builder SubagentStop hook: run the checks once, exit 2 on failure
+import { jobWorktreePath, resolveFactoryHome, resolveJobsDir, resolveRepoScript } from "../lib/paths.mjs";
 
-The gate runs the main checkout's factory/checks.sh inside the job's worktree,
-so a branch can't change the checks it is judged by. It also fails when the
-branch modifies or deletes a file matching config.json `protected_paths`
-(fnmatch patterns, where `*` also matches `/`). Adding new files is fine.
-"""
+const REPO = resolveFactoryHome();
+const FACTORY = path.join(REPO, "factory");
+const JOBS = resolveJobsDir({ factoryHome: REPO });
+const CONFIG = JSON.parse(fs.readFileSync(path.join(FACTORY, "config.json"), "utf-8"));
+const CHECKS = path.join(FACTORY, "checks.sh");
+const TAIL = 80;
 
-import fnmatch
-import json
-import subprocess
-import sys
-import time
-from pathlib import Path
+function die(msg) {
+  process.stderr.write(`gate: ${msg}\n`);
+  process.exit(2);
+}
 
-FACTORY_HOME = Path(__file__).resolve().parents[2]
-if str(FACTORY_HOME) not in sys.path:
-    sys.path.insert(0, str(FACTORY_HOME))
+function globMatch(str, pattern) {
+  const re = new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+  return re.test(str);
+}
 
-from factory.lib.paths import job_worktree_path, resolve_factory_home, resolve_jobs_dir, resolve_repo_script
+function git(worktree, ...args) {
+  const res = spawnSync("git", args, { cwd: worktree, encoding: "utf-8" });
+  if (res.status !== 0) die(`git ${args.join(" ")} failed: ${(res.stderr || "").trim()}`);
+  return res.stdout || "";
+}
 
-REPO = resolve_factory_home()
-FACTORY = REPO / "factory"
-JOBS = resolve_jobs_dir(factory_home=REPO)
-CONFIG = json.loads((FACTORY / "config.json").read_text())
-CHECKS = FACTORY / "checks.sh"
-TAIL = 80
+function protectedChanges(worktree, baseBranch) {
+  const res = spawnSync("git", ["diff", "--name-status", `origin/${baseBranch}...HEAD`], { cwd: worktree, encoding: "utf-8" });
+  const diff = res.status === 0 ? res.stdout : "";
+  const hits = [];
+  for (const line of diff.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const status = parts[0];
+    if (status.startsWith("A")) continue;
+    const oldPath = parts[1] || "";
+    if ((CONFIG.protected_paths || []).some((p) => globMatch(oldPath, p))) {
+      hits.push(`${status[0]} ${oldPath}`);
+    }
+  }
+  return hits;
+}
 
+function runChecks(worktree, script) {
+  const start = Date.now();
+  const res = spawnSync("bash", [script || CHECKS], { cwd: worktree, encoding: "utf-8" });
+  const seconds = Math.floor((Date.now() - start) / 1000);
+  return [res.status ?? 1, (res.stdout || "") + (res.stderr || ""), seconds];
+}
 
-def die(msg):
-    print(f"gate: {msg}", file=sys.stderr)
-    sys.exit(2)
+function gate(jobId, merge, repoName = null) {
+  const jobDir = path.join(JOBS, jobId);
+  const job = JSON.parse(fs.readFileSync(path.join(jobDir, "job.json"), "utf-8"));
+  if (Number(job.round || 0) < 1) die(`${jobId} hasn't started a build round`);
 
+  const targetRepos = job.target_repos || [];
+  let repoInfo = null;
+  if (repoName && targetRepos.length) repoInfo = targetRepos.find((r) => r.name === repoName) || null;
+  else if (targetRepos.length) repoInfo = targetRepos[0];
 
-def git(worktree, *args):
-    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True)
-    if res.returncode != 0:
-        die(f"`git {' '.join(args)}` failed: {res.stderr.strip()}")
-    return res.stdout
+  let worktree = repoInfo ? jobWorktreePath(jobDir, repoInfo.name) : job.worktree;
+  if (!fs.existsSync(worktree)) worktree = job.worktree;
+  const checksScript = repoInfo ? resolveRepoScript(repoInfo.path, "checks.sh", REPO) : CHECKS;
+  const baseBranch = repoInfo?.base_branch || CONFIG.base_branch || "main";
 
+  const roundDir = path.join(jobDir, `round-${job.round}`);
+  fs.mkdirSync(roundDir, { recursive: true });
+  const commit = git(worktree, "rev-parse", "HEAD").trim();
+  const prot = protectedChanges(worktree, baseBranch);
+  const [code, log, seconds] = runChecks(worktree, checksScript);
+  const verdict = code === 0 && prot.length === 0 ? "PASS" : "FAIL";
+  const name = merge ? "merge-checks" : "checks";
+  fs.writeFileSync(path.join(roundDir, `${name}.log`), log, "utf-8");
+  const tail = log.trimEnd().split("\n").slice(-TAIL).join("\n");
+  const summary = [
+    `checks.sh ${code === 0 ? "passed" : `failed with exit ${code}`} in ${seconds}s`,
+    `Protected paths: ${prot.length ? `changed: ${prot.join(", ")}` : "none changed"}`,
+    `Commit ${commit.slice(0, 7)}${merge ? ", synced with the latest main before merging" : ""}`,
+  ];
+  fs.writeFileSync(
+    path.join(roundDir, `${name}.md`),
+    `GATE: ${verdict}\nCOMMIT: ${commit}\n\n## Summary\n${summary.map((s) => `- ${s}`).join("\n")}\n\n` +
+      `## Protected paths\n${prot.length ? prot.map((p) => `- ${p}`).join("\n") : "None changed."}\n\n` +
+      `## checks.sh\nExit ${code} in ${seconds}s. Last ${TAIL} lines of ${name}.log:\n\n\`\`\`\n${tail}\n\`\`\`\n`,
+    "utf-8",
+  );
+  console.log(
+    `GATE: ${verdict} (${jobId} round ${job.round}, checks.sh exit ${code} in ${seconds}s${prot.length ? `, protected paths changed: ${prot.join(", ")}` : ""})`,
+  );
+  process.exit(verdict === "PASS" ? 0 : 1);
+}
 
-def protected_changes(worktree):
-    """Existing files under protected_paths that the branch modified or deleted."""
-    diff = git(worktree, "diff", "--name-status", f"origin/{CONFIG['base_branch']}...HEAD")
-    hits = []
-    for line in diff.splitlines():
-        status, *paths = line.split("\t")
-        if status.startswith("A"):
-            continue
-        old = paths[0]  # for renames and copies, the original path
-        if any(fnmatch.fnmatch(old, pattern) for pattern in CONFIG["protected_paths"]):
-            hits.append(f"{status[0]} {old}")
-    return hits
-
-
-def run_checks(worktree, checks_script=None):
-    start = time.monotonic()
-    script = checks_script or CHECKS
-    res = subprocess.run(["bash", str(script)], cwd=worktree, capture_output=True, text=True)
-    return res.returncode, res.stdout + res.stderr, int(time.monotonic() - start)
-
-
-def gate(job_id, merge, repo_name=None):
-    job_dir = JOBS / job_id
-    job = json.loads((job_dir / "job.json").read_text())
-    target_repos = job.get("target_repos") or []
-    repo_info = None
-    if repo_name and target_repos:
-        repo_info = next((r for r in target_repos if r["name"] == repo_name), None)
-    elif target_repos:
-        repo_info = target_repos[0]
-    worktree = str(job_worktree_path(job_dir, repo_info["name"])) if repo_info else job["worktree"]
-    if not Path(worktree).exists():
-        worktree = job["worktree"]
-    checks_script = resolve_repo_script(Path(repo_info["path"]), "checks.sh", factory_home=REPO) if repo_info else CHECKS
-    if job["round"] < 1:
-        die(f"{job_id} hasn't started a build round")
-    round_dir = job_dir / f"round-{job['round']}"
-    commit = git(worktree, "rev-parse", "HEAD").strip()
-    protected = protected_changes(worktree)
-    code, log, seconds = run_checks(worktree, checks_script=checks_script)
-    verdict = "PASS" if code == 0 and not protected else "FAIL"
-    name = "merge-checks" if merge else "checks"
-    (round_dir / f"{name}.log").write_text(log)
-    tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
-    summary = [
-        f"checks.sh {'passed' if code == 0 else f'failed with exit {code}'} in {seconds}s",
-        f"Protected paths: {'changed: ' + ', '.join(protected) if protected else 'none changed'}",
-        f"Commit {commit[:7]}" + (", synced with the latest main before merging" if merge else ""),
-    ]
-    (round_dir / f"{name}.md").write_text(
-        f"GATE: {verdict}\nCOMMIT: {commit}\n\n"
-        "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
-        "## Protected paths\n"
-        + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
-        + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
-    )
-    print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"
-          + (f", protected paths changed: {', '.join(protected)}" if protected else "") + ")")
-    sys.exit(0 if verdict == "PASS" else 1)
-
-
-def hook():
-    event = json.load(sys.stdin)
-    if event.get("stop_hook_active"):
-        sys.exit(0)  # one nudge per stop; the gate decides
-    with open(Path(event["agent_transcript_path"]).expanduser()) as f:
-        content = json.loads(f.readline())["message"]["content"]
-    prompt = content if isinstance(content, str) else " ".join(b.get("text", "") for b in content)
-    job_id = prompt.split("Job: ", 1)[1].split(".", 1)[0]
-    job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
-    code, log, _ = run_checks(job["worktree"])
-    if code != 0:
-        tail = "\n".join(log.rstrip().splitlines()[-40:])
-        print(f"factory/checks.sh fails in your worktree (exit {code}). The gate will reject this "
-              f"build. Fix it, or write STATUS: BLOCKED in build.md if you can't.\n\n{tail}",
-              file=sys.stderr)
-        sys.exit(2)
-
-
-def main(argv):
-    if argv == ["--hook"]:
-        hook()
-    elif len(argv) == 1 and not argv[0].startswith("-"):
-        gate(argv[0], merge=False)
-    elif len(argv) == 3 and argv[1] == "--repo":
-        gate(argv[0], merge=False, repo_name=argv[2])
-    elif len(argv) == 2 and argv[1] == "--merge":
-        gate(argv[0], merge=True)
-    else:
-        die(__doc__.strip())
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])
+const argv = process.argv.slice(2);
+if (argv.length === 1 && !argv[0].startsWith("-")) gate(argv[0], false);
+else if (argv.length === 2 && argv[1] === "--merge") gate(argv[0], true);
+else if (argv.length === 3 && argv[1] === "--repo") gate(argv[0], false, argv[2]);
+else die("usage: gate <job-id> [--merge | --repo <name>]");

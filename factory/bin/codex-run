@@ -1,10 +1,9 @@
-#!/usr/bin/env python3
-"""Deprecated shim: delegates to factory/bin/run."""
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import os
-from pathlib import Path
-import sys
-
-print("factory/bin/codex-run is deprecated; use factory/bin/run instead.", file=sys.stderr)
-target = str(Path(__file__).resolve().with_name("run"))
-os.execv(target, [target, *sys.argv[1:]])
+process.stderr.write("factory/bin/codex-run is deprecated; use factory/bin/run instead.\n");
+const target = path.join(path.dirname(fileURLToPath(import.meta.url)), "run");
+const res = spawnSync(process.execPath, [target, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(res.status ?? 1);

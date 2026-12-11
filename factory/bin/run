@@ -1,573 +1,391 @@
-#!/usr/bin/env python3
-"""Unified multi-provider Software Factory orchestrator."""
-
-from __future__ import annotations
-
-import argparse
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-import fcntl
-import json
-import os
-from pathlib import Path
-import shutil
-import socket
-import subprocess
-import sys
-import tempfile
-from threading import Lock
-import time
-import webbrowser
-
-FACTORY_HOME = Path(__file__).resolve().parents[2]
-if str(FACTORY_HOME) not in sys.path:
-    sys.path.insert(0, str(FACTORY_HOME))
-
-from factory.lib.context import ensure_repo_context, ensure_repos_context
-from factory.lib.decisions import extract_artifact_block, should_grill
-from factory.lib.events import (
-    drain_global_requests,
-    drain_job_events,
-    has_pending_events,
-    has_pending_requests,
-    read_pending_events,
-)
-from factory.lib.orchestrator import FactoryError, execute_stage, validate_report
-from factory.lib.paths import job_worktree_path, resolve_factory_home, resolve_jobs_dir
-from factory.lib.probe import probe_providers
-
-REPO = resolve_factory_home()
-CALLER_CWD = Path.cwd().resolve()
-FACTORY = REPO / "factory"
-JOBS = resolve_jobs_dir(cwd=CALLER_CWD, factory_home=REPO)
-BIN = FACTORY / "bin"
-CONFIG = json.loads((FACTORY / "config.json").read_text(encoding="utf-8"))
-BASE = CONFIG["base_branch"]
-STATE_COMMANDS = Lock()
-CIRCUIT_LOCK = Lock()
-ACTIVE_STAGES = {"intake", "spec", "build", "gate", "review", "approve"}
-
-
-def _factory_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ)
-    env["FACTORY_HOME"] = str(REPO)
-    env["FACTORY_JOBS_DIR"] = str(JOBS)
-    if extra:
-        env.update(extra)
-    return env
-
-
-def command(args, *, cwd=REPO, check=True, stdin=None, env=None):
-    result = subprocess.run(
-        args,
-        cwd=cwd,
-        env=_factory_env(env),
-        text=True,
-        capture_output=True,
-        input=stdin,
-    )
-    if check and result.returncode:
-        raise FactoryError(f"{args[0]} {args[1]} failed: {(result.stderr or result.stdout).strip()}")
-    return result
-
-
-def factory(script, *args, **kwargs):
-    if script == "gate":
-        return command([str(BIN / script), *args], **kwargs)
-    with STATE_COMMANDS:
-        return command([str(BIN / script), *args], **kwargs)
-
-
-@contextmanager
-def run_lock():
-    JOBS.mkdir(parents=True, exist_ok=True)
-    with (JOBS / ".run.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise FactoryError("a factory command already holds the run lock") from exc
-        yield
-
-
-def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            file.write(text)
-            file.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
-def git(worktree, *args):
-    return command(["git", *args], cwd=worktree).stdout
-
-
-def load(job_id: str):
-    return json.loads((JOBS / job_id / "job.json").read_text(encoding="utf-8"))
-
-
-def advance(job, stage: str) -> None:
-    print(factory("job", "advance", job["id"], stage).stdout.strip(), flush=True)
-
-
-def publish(job) -> None:
-    worktree = Path(job["worktree"])
-    branch = job["branch"]
-    if git(worktree, "branch", "--show-current").strip() != branch or not branch.startswith("factory/"):
-        raise FactoryError(f"expected the job worktree on {branch}")
-    changes = git(worktree, "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all")
-    paths = [entry[3:] for entry in changes.split("\0") if entry]
-    if paths:
-        git(worktree, "--literal-pathspecs", "add", "--", *paths)
-        if git(worktree, "diff", "--cached", "--name-only"):
-            git(worktree, "commit", "-m", f"Implement factory issue #{job['issue']}")
-    if not int(git(worktree, "rev-list", "--count", f"origin/{BASE}..HEAD")):
-        raise FactoryError(f"{branch} has no commits to publish")
-    git(worktree, "push", "-u", "origin", branch)
-    prs = json.loads(command([
-        "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number",
-    ]).stdout)
-    if len(prs) > 1:
-        raise FactoryError(f"multiple open PRs already exist for {branch}")
-    if not prs and not job["pr"]:
-        command([
-            "gh", "pr", "create", "--draft", "--base", BASE, "--head", branch,
-            f"--title={job['title']}", f"--body=Closes #{job['issue']}",
-        ])
-
-
-def run_stage(job, folder: Path, role: str, output_file: str, availability, profile: str, unhealthy: set, extra_context=None):
-    with CIRCUIT_LOCK:
-        local_unhealthy = set(unhealthy)
-    try:
-        report, _target = execute_stage(
-            repo=REPO,
-            config=CONFIG,
-            availability=availability,
-            job=job,
-            job_dir=folder,
-            role=role,
-            output_file=output_file,
-            profile=profile,
-            unhealthy=local_unhealthy,
-            extra_context=extra_context,
-            log_fn=lambda msg: print(msg, flush=True),
-        )
-    finally:
-        with CIRCUIT_LOCK:
-            unhealthy.update(local_unhealthy)
-    factory("job", "sync", job["id"])
-    return report
-
-
-def build(job, folder: Path, availability, profile: str, unhealthy: set) -> None:
-    report_path = folder / "build.md"
-    round_path = folder / f"round-{job['round']}"
-    checkpoint = round_path / "build-report.md"
-    if not checkpoint.is_file():
-        report = run_stage(job, folder, "builder", "build.md", availability, profile, unhealthy)
-        atomic_write(checkpoint, report)
-    report = validate_report("builder", checkpoint.read_text(encoding="utf-8"), CONFIG)
-    atomic_write(report_path, report)
-    if report.startswith("STATUS: BLOCKED\n"):
-        advance(job, "needs-human")
-        return
-    publish(job)
-    advance(job, "gate")
-
-
-def review(job, folder: Path, availability, profile: str, unhealthy: set) -> None:
-    round_path = folder / f"round-{job['round']}"
-    roles = list(job["agents"]["reviewers"])
-
-    def review_one(lens: str) -> str:
-        path = round_path / f"review-{lens}.md"
-        role = f"reviewer-{lens}"
-        if path.is_file():
-            try:
-                return validate_report(role, path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
-            except FactoryError:
-                pass
-        report = run_stage(job, folder, role, path.name, availability, profile, unhealthy)
-        atomic_write(path, report)
-        return report.splitlines()[0]
-
-    with ThreadPoolExecutor(max_workers=max(1, len(roles))) as pool:
-        verdicts = list(pool.map(review_one, roles))
-    if "VERDICT: CHANGES" in verdicts:
-        advance(job, "needs-human" if job["round"] >= job["round_limit"] else "build")
-    else:
-        advance(job, "approve")
-
-
-def ensure_dashboard_running(port: int = 5190) -> str:
-    """Ensure factory/bin/dashboard is listening on localhost:<port>, launching detached if needed."""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-            return f"http://localhost:{port}"
-    except OSError:
-        pass
-    dash = BIN / "dashboard"
-    if dash.is_file():
-        env = dict(os.environ)
-        env["FACTORY_HOME"] = str(REPO)
-        env["FACTORY_JOBS_DIR"] = str(JOBS)
-        res = subprocess.run(
-            ["node", str(dash), "--jobs-dir", str(JOBS), "--port", str(port), "--detach"],
-            cwd=REPO,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if res.stdout.strip():
-            print(res.stdout.strip(), flush=True)
-    return f"http://localhost:{port}"
-
-
-def open_dashboard_url(job_id: str, tab: str = "deliberation", port: int = 5190, *, open_browser: bool = True) -> str:
-    base = ensure_dashboard_running(port=port)
-    url = f"{base}/?job={job_id}&tab={tab}"
-    if open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
-    return url
-
-
-def run_job(job_id: str, auto_merge: bool, availability, profile: str, unhealthy: set) -> None:
-    folder = JOBS / job_id
-    while True:
-        job = load(job_id)
-        stage = job["stage"]
-        if stage == "intake":
-            path = folder / "intake.md"
-            if not path.is_file():
-                report_text = run_stage(job, folder, "intake", path.name, availability, profile, unhealthy)
-                atomic_write(path, report_text)
-                inv = extract_artifact_block(report_text, "investigation")
-                if inv:
-                    atomic_write(folder / "investigation.md", inv)
-            decision = validate_report("intake", path.read_text(encoding="utf-8"), CONFIG).splitlines()[0]
-            if decision == "DECISION: ACCEPT":
-                print(factory("route", job_id).stdout.strip(), flush=True)
-                refreshed = load(job_id)
-                # On-demand tasks (issue is None) always go through Stage 1: Grill -> design.md
-                grill_label = (CONFIG.get("labels") or {}).get("grill", "factory:grill")
-                if refreshed.get("issue") is None or should_grill(refreshed, grill_label=grill_label):
-                    advance(refreshed, "grill")
-                    grill_path = folder / "grill.md"
-                    if not grill_path.is_file():
-                        grill_report = run_stage(load(job_id), folder, "grill", grill_path.name, availability, profile, unhealthy)
-                        atomic_write(grill_path, grill_report)
-                        inv = extract_artifact_block(grill_report, "investigation")
-                        if inv:
-                            atomic_write(folder / "investigation.md", inv)
-                    factory("job", "sync", job_id)
-                    return
-                advance(refreshed, "spec")
-            else:
-                advance(job, "needs-info" if decision == "DECISION: NEEDS-INFO" else "rejected")
-        elif stage == "grill":
-            return
-        elif stage == "spec":
-            path = folder / "spec.md"
-            if not path.is_file():
-                spec_report = run_stage(job, folder, "spec-writer", path.name, availability, profile, unhealthy)
-                atomic_write(path, spec_report)
-                plan = extract_artifact_block(spec_report, "plan")
-                if plan:
-                    atomic_write(folder / "plan.md", plan)
-                for repo_info in job.get("target_repos") or []:
-                    rname = repo_info["name"]
-                    rspec = extract_artifact_block(spec_report, f"spec:{rname}")
-                    rplan = extract_artifact_block(spec_report, f"plan:{rname}")
-                    if rspec:
-                        atomic_write(folder / "repos" / rname / "spec.md", rspec)
-                    if rplan:
-                        atomic_write(folder / "repos" / rname / "plan.md", rplan)
-            advance(job, "build")
-        elif stage == "build":
-            build(job, folder, availability, profile, unhealthy)
-        elif stage == "gate":
-            result = factory("gate", job_id, check=False)
-            print(result.stdout.strip(), flush=True)
-            if result.returncode == 0:
-                advance(job, "review")
-            elif result.returncode == 1:
-                advance(job, "needs-human" if job["round"] >= job["round_limit"] else "build")
-            else:
-                raise FactoryError(result.stderr.strip() or "gate failed to run")
-        elif stage == "review":
-            review(job, folder, availability, profile, unhealthy)
-        elif stage == "approve":
-            path = folder / "decision.md"
-            checkpoint = folder / f"round-{job['round']}" / "decision-report.md"
-            if not checkpoint.is_file():
-                atomic_write(
-                    checkpoint,
-                    run_stage(job, folder, "approver", path.name, availability, profile, unhealthy),
-                )
-            report = validate_report("approver", checkpoint.read_text(encoding="utf-8"), CONFIG)
-            atomic_write(path, report)
-            if report.startswith("ESCALATE\n"):
-                advance(job, "needs-human")
-            else:
-                # Stage 3 ends by opening ready-for-review PR(s); never auto-merges to main.
-                print(factory("job", "open-prs", job_id).stdout.strip(), flush=True)
-        elif stage == "merging":
-            if not auto_merge:
-                raise FactoryError("merge already started; resume with --auto-merge to finish it")
-            print(factory("job", "merge", job_id).stdout.strip(), flush=True)
-        elif stage in {"needs-info", "needs-human", "pr-ready", "merged", "rejected"}:
-            return
-        else:
-            raise FactoryError(f"unknown stage {stage!r}")
-
-
-def queue():
-    for line in factory("job", "queue").stdout.splitlines():
-        action, issue, job_id, stage, note = line.split("\t", 4)
-        yield action, int(issue), job_id, stage, note
-
-
-def drain_all_events(availability, profile: str, unhealthy: set[tuple[str, str]], *, async_visual: bool = False) -> tuple[int, bool]:
-    """Drain pending dashboard events.jsonl across all jobs. Returns (count, stage_changed)."""
-    if not JOBS.is_dir():
-        return 0, False
-    drained = 0
-    stage_changed = False
-    for folder in sorted(JOBS.iterdir()):
-        job_file = folder / "job.json"
-        if not job_file.is_file():
-            continue
-        job = json.loads(job_file.read_text(encoding="utf-8"))
-        handled = int(job.get("events_handled") or 0)
-        if not read_pending_events(folder, handled):
-            continue
-        old_stage = job.get("stage")
-
-        def _run_role(role: str, output_file: str, extra_context=None, _folder=folder, _job_id=job["id"]) -> str:
-            cur = load(_job_id)
-            report = run_stage(cur, _folder, role, output_file, availability, profile, unhealthy, extra_context=extra_context)
-            if role == "grill":
-                atomic_write(_folder / "grill.md", report)
-                inv = extract_artifact_block(report, "investigation")
-                if inv:
-                    atomic_write(_folder / "investigation.md", inv)
-            return report
-
-        def _job_cmd(subcmd: str, *cmd_args: str, stdin: str | None = None):
-            return factory("job", subcmd, *cmd_args, stdin=stdin)
-
-        updated = drain_job_events(job, folder, run_role_fn=_run_role, job_cmd_fn=_job_cmd, async_visual=async_visual)
-        factory("job", "sync", job["id"])
-        if updated.get("stage") != old_stage:
-            stage_changed = True
-        drained += 1
-    return drained, stage_changed
-
-
-def local_active_jobs(job_filter: str | None = None) -> list[dict]:
-    """List local jobs in JOBS_DIR that are in an active non-waiting stage."""
-    if not JOBS.is_dir():
-        return []
-    out = []
-    for folder in sorted(JOBS.iterdir()):
-        jf = folder / "job.json"
-        if not jf.is_file():
-            continue
-        job = json.loads(jf.read_text(encoding="utf-8"))
-        if job_filter and job["id"] != job_filter and str(job.get("issue")) != job_filter:
-            continue
-        if job.get("stage") in ACTIVE_STAGES:
-            out.append(job)
-    return out
-
-
-def start_task(
-    title: str,
-    text: str,
-    repo_args: list[str] | None,
-    profile: str,
-    *,
-    open_browser: bool = True,
-    dashboard_port: int = 5190,
-) -> dict:
-    """On-demand entry point: create task.md -> pre-flight -> intake -> grill -> open dashboard."""
-    create_args = ["job", "create-task"]
-    if title:
-        create_args += ["--title", title]
-    for r in repo_args or []:
-        create_args += ["--repo", r]
-    job_id = factory(*create_args, cwd=CALLER_CWD, stdin=text).stdout.strip()
-    job = load(job_id)
-
-    target_repos = job.get("target_repos") or []
-    if target_repos:
-        ensure_repos_context(target_repos, JOBS, CONFIG, factory_home=REPO)
-    else:
-        ensure_repo_context(REPO, JOBS, CONFIG)
-
-    availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
-    unhealthy: set[tuple[str, str]] = set()
-    run_job(job_id, False, availability, profile, unhealthy)
-    url = open_dashboard_url(job_id, tab="deliberation", port=dashboard_port, open_browser=open_browser)
-    print(f"factory: started {job_id} -> {url}", flush=True)
-    return {"job_id": job_id, "url": url}
-
-
-def run_queue(job_filter: str | None, auto_merge: bool, profile: str, *, async_visual: bool = False) -> bool:
-    """Process local on-demand jobs and dashboard events without polling gh issue list."""
-    availability = probe_providers(CONFIG, cache_path=JOBS / ".probe-cache.json")
-    avail_summary = ", ".join(
-        f"{name}({len(info['models'])})"
-        for name, info in availability["providers"].items()
-        if info.get("available")
-    )
-    if not avail_summary:
-        raise FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect")
-    print(f"factory: providers available: {avail_summary} [profile={profile}]", flush=True)
-
-    failed = set()
-    touched = set()
-    unhealthy: set[tuple[str, str]] = set()
-    drain_all_events(availability, profile, unhealthy, async_visual=async_visual)
-    concurrency = int(CONFIG.get("concurrency", 1))
-    if concurrency < 1:
-        raise FactoryError("concurrency must be at least one")
-
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        while True:
-            batch = {}
-            active = local_active_jobs(job_filter)
-            for job in active:
-                jid = job["id"]
-                if jid in failed:
-                    continue
-                target_repos = job.get("target_repos") or []
-                if target_repos:
-                    ensure_repos_context(target_repos, JOBS, CONFIG, factory_home=REPO)
-                touched.add(jid)
-                batch[pool.submit(run_job, jid, auto_merge, availability, profile, unhealthy)] = jid
-                if len(batch) == concurrency:
-                    break
-            if not batch:
-                break
-            for future, jid in batch.items():
-                try:
-                    future.result()
-                except (FactoryError, OSError, ValueError, KeyError) as exc:
-                    failed.add(jid)
-                    print(f"{jid}: {exc}", file=sys.stderr)
-            if job_filter is not None:
-                break
-    if touched:
-        print(factory("job", "summary", *sorted(touched)).stdout, end="")
-    return bool(failed)
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    start_cmd = sub.add_parser("start", help="start a new on-demand grill job from text, file, or stdin")
-    start_cmd.add_argument("--title", default="", help="short title for the task")
-    start_cmd.add_argument("--text", default=None, help="inline task description")
-    start_cmd.add_argument("--file", default=None, help="path to a task/ticket/spec file")
-    start_cmd.add_argument("--stdin", action="store_true", help="read task description from stdin")
-    start_cmd.add_argument("--repo", action="append", default=[], help="target repository path (repeatable)")
-    start_cmd.add_argument("--no-open", action="store_true", help="do not auto-open the browser")
-    start_cmd.add_argument("--port", type=int, default=5190, help="dashboard port (default: 5190)")
-    start_cmd.add_argument(
-        "--profile",
-        choices=("balanced", "fast", "quality"),
-        default=CONFIG.get("default_profile", "balanced"),
-        help="cost/speed routing profile",
-    )
-
-    run = sub.add_parser("run", help="run active local jobs or watch dashboard events")
-    run.add_argument("job", nargs="?", default=None)
-    run.add_argument("--auto-merge", action="store_true", help="allow manual merge completion")
-    run.add_argument("--watch", action="store_true", help="keep watching for dashboard events.jsonl and start requests")
-    run.add_argument("--dashboard", action="store_true", help="launch the local Node.js dashboard server alongside run")
-    run.add_argument(
-        "--profile",
-        choices=("balanced", "fast", "quality"),
-        default=CONFIG.get("default_profile", "balanced"),
-        help="cost/speed routing profile",
-    )
-    probe = sub.add_parser("probe", help="probe available providers and models")
-    probe.add_argument("--no-cache", action="store_true", help="ignore TTL probe cache")
-    for action in ("feedback", "reject"):
-        sub.add_parser(action).add_argument("job")
-    args = parser.parse_args()
-
-    if args.action == "probe":
-        cache = None if args.no_cache else JOBS / ".probe-cache.json"
-        print(json.dumps(probe_providers(CONFIG, cache_path=cache), indent=2))
-        return 0
-
-    if args.action == "start":
-        if args.text is not None:
-            text = args.text
-        elif args.file:
-            text = Path(args.file).read_text(encoding="utf-8")
-        elif args.stdin or not sys.stdin.isatty():
-            text = sys.stdin.read()
-        else:
-            raise FactoryError("provide --text, --file, or --stdin")
-        with run_lock():
-            start_task(
-                args.title,
-                text,
-                args.repo or None,
-                args.profile,
-                open_browser=not args.no_open,
-                dashboard_port=args.port,
-            )
-        return 0
-
-    if args.action == "run" and args.dashboard:
-        ensure_dashboard_running(port=5190)
-
-    def _create_local_task(title: str, body: str, _labels: list[str]) -> None:
-        start_task(title, body or title, None, args.profile, open_browser=False)
-
-    def _run_once(*, async_visual: bool = False) -> int:
-        with run_lock():
-            drain_global_requests(JOBS, create_issue_fn=_create_local_task)
-            return int(run_queue(args.job, args.auto_merge, args.profile, async_visual=async_visual))
-
-    if args.action == "run" and args.watch:
-        heartbeat_path = JOBS / ".watch-heartbeat"
-        try:
-            JOBS.mkdir(parents=True, exist_ok=True)
-            heartbeat_path.write_text(str(time.time()), encoding="utf-8")
-            _run_once(async_visual=True)
-            while True:
-                heartbeat_path.write_text(str(time.time()), encoding="utf-8")
-                if has_pending_requests(JOBS) or has_pending_events(JOBS) or local_active_jobs(args.job):
-                    _run_once(async_visual=True)
-                time.sleep(2.0)
-        except KeyboardInterrupt:
-            heartbeat_path.unlink(missing_ok=True)
-            return 0
-
-    if args.action == "run":
-        return _run_once()
-
-    with run_lock():
-        result = factory("job", args.action, str(args.job), stdin=sys.stdin.read())
-        print(result.stdout, end="")
-    return 0
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (FactoryError, OSError, ValueError, KeyError) as exc:
-        sys.exit(f"factory run: {exc}")
+#!/usr/bin/env node
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { ensureRepoContext, ensureReposContext } from "../lib/context.mjs";
+import { extractArtifactBlock, shouldGrill } from "../lib/decisions.mjs";
+import {
+  drainGlobalRequests,
+  drainJobEvents,
+  hasPendingEvents,
+  hasPendingRequests,
+  readPendingEvents,
+} from "../lib/events.mjs";
+import { executeStage, FactoryError, validateReport } from "../lib/orchestrator.mjs";
+import { atomicWriteText, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
+import { probeProviders } from "../lib/probe.mjs";
+
+export const REPO = resolveFactoryHome();
+export const CALLER_CWD = path.resolve(process.cwd());
+export const FACTORY = path.join(REPO, "factory");
+export const JOBS = resolveJobsDir({ cwd: CALLER_CWD, factoryHome: REPO });
+export const BIN = path.join(FACTORY, "bin");
+export const CONFIG = JSON.parse(fs.readFileSync(path.join(FACTORY, "config.json"), "utf-8"));
+export const BASE = CONFIG.base_branch || "main";
+const ACTIVE_STAGES = new Set(["intake", "spec", "build", "gate", "review", "approve"]);
+
+function factoryEnv(extra = null) {
+  return { ...process.env, FACTORY_HOME: REPO, FACTORY_JOBS_DIR: JOBS, ...(extra || {}) };
+}
+
+export function command(args, { cwd = REPO, check = true, stdin = null, env = null } = {}) {
+  const res = spawnSync(args[0], args.slice(1), {
+    cwd,
+    env: factoryEnv(env),
+    input: stdin ?? undefined,
+    encoding: "utf-8",
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  if (check && res.status !== 0) {
+    throw new FactoryError(`${args[0]} ${args[1] || ""} failed: ${(res.stderr || res.stdout || "").trim()}`);
+  }
+  return { status: res.status ?? 1, stdout: res.stdout || "", stderr: res.stderr || "" };
+}
+
+export function factory(script, ...args) {
+  let opts = {};
+  if (args.length && typeof args[args.length - 1] === "object" && args[args.length - 1] !== null && !Array.isArray(args[args.length - 1])) {
+    opts = args.pop();
+  }
+  return command([process.execPath, path.join(BIN, script), ...args], opts);
+}
+
+export function loadJob(jobId) {
+  return JSON.parse(fs.readFileSync(path.join(JOBS, jobId, "job.json"), "utf-8"));
+}
+
+function advance(job, stage) {
+  console.log(factory("job", "advance", job.id, stage).stdout.trim());
+}
+
+function runStage(job, folder, role, outputFile, availability, profile, unhealthy, extraContext = null) {
+  const [report] = executeStage({
+    repo: REPO,
+    config: CONFIG,
+    availability,
+    job,
+    jobDir: folder,
+    role,
+    outputFile,
+    profile,
+    unhealthy,
+    extraContext,
+    logFn: (msg) => console.log(msg),
+  });
+  factory("job", "sync", job.id);
+  return report;
+}
+
+function isPortOpen(port) {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host: "127.0.0.1", port });
+    sock.setTimeout(500);
+    sock.on("connect", () => { sock.destroy(); resolve(true); });
+    sock.on("timeout", () => { sock.destroy(); resolve(false); });
+    sock.on("error", () => { sock.destroy(); resolve(false); });
+  });
+}
+
+async function ensureDashboardRunning(port = 5190) {
+  if (await isPortOpen(port)) return `http://localhost:${port}`;
+  const dash = path.join(BIN, "dashboard");
+  if (fs.existsSync(dash)) {
+    const res = command([process.execPath, dash, "--jobs-dir", JOBS, "--port", String(port), "--detach"], { check: false });
+    if (res.stdout.trim()) console.log(res.stdout.trim());
+  }
+  return `http://localhost:${port}`;
+}
+
+function openBrowser(url) {
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.unref();
+  } catch {}
+}
+
+function localActiveJobs(jobFilter = null) {
+  if (!fs.existsSync(JOBS)) return [];
+  const out = [];
+  for (const ent of fs.readdirSync(JOBS, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!ent.isDirectory()) continue;
+    const jf = path.join(JOBS, ent.name, "job.json");
+    if (!fs.existsSync(jf)) continue;
+    const job = JSON.parse(fs.readFileSync(jf, "utf-8"));
+    if (jobFilter && job.id !== jobFilter && String(job.issue) !== jobFilter) continue;
+    if (ACTIVE_STAGES.has(job.stage)) out.push(job);
+  }
+  return out;
+}
+
+async function runJob(jobId, availability, profile, unhealthy) {
+  const folder = path.join(JOBS, jobId);
+  while (true) {
+    const job = loadJob(jobId);
+    const stage = job.stage;
+    if (stage === "intake") {
+      const p = path.join(folder, "intake.md");
+      if (!fs.existsSync(p)) {
+        const text = runStage(job, folder, "intake", "intake.md", availability, profile, unhealthy);
+        atomicWriteText(p, text);
+        const inv = extractArtifactBlock(text, "investigation");
+        if (inv) atomicWriteText(path.join(folder, "investigation.md"), inv);
+      }
+      const decision = validateReport("intake", fs.readFileSync(p, "utf-8"), CONFIG).split("\n")[0];
+      if (decision === "DECISION: ACCEPT") {
+        console.log(factory("route", jobId).stdout.trim());
+        const refreshed = loadJob(jobId);
+        if (refreshed.issue == null || shouldGrill(refreshed, { grillLabel: CONFIG.labels?.grill || "factory:grill" })) {
+          advance(refreshed, "grill");
+          const gp = path.join(folder, "grill.md");
+          if (!fs.existsSync(gp)) {
+            const greport = runStage(loadJob(jobId), folder, "grill", "grill.md", availability, profile, unhealthy);
+            atomicWriteText(gp, greport);
+            const inv = extractArtifactBlock(greport, "investigation");
+            if (inv) atomicWriteText(path.join(folder, "investigation.md"), inv);
+          }
+          factory("job", "sync", jobId);
+          return;
+        }
+        advance(refreshed, "spec");
+      } else {
+        advance(job, decision === "DECISION: NEEDS-INFO" ? "needs-info" : "rejected");
+      }
+    } else if (stage === "spec") {
+      const p = path.join(folder, "spec.md");
+      if (!fs.existsSync(p)) {
+        const specReport = runStage(job, folder, "spec-writer", "spec.md", availability, profile, unhealthy);
+        atomicWriteText(p, specReport);
+        const plan = extractArtifactBlock(specReport, "plan");
+        if (plan) atomicWriteText(path.join(folder, "plan.md"), plan);
+        for (const r of job.target_repos || []) {
+          const rspec = extractArtifactBlock(specReport, `spec:${r.name}`);
+          const rplan = extractArtifactBlock(specReport, `plan:${r.name}`);
+          if (rspec) atomicWriteText(path.join(folder, "repos", r.name, "spec.md"), rspec);
+          if (rplan) atomicWriteText(path.join(folder, "repos", r.name, "plan.md"), rplan);
+        }
+      }
+      advance(job, "build");
+    } else if (stage === "build") {
+      const rd = path.join(folder, `round-${job.round}`);
+      fs.mkdirSync(rd, { recursive: true });
+      const cp = path.join(rd, "build-report.md");
+      if (!fs.existsSync(cp)) {
+        atomicWriteText(cp, runStage(job, folder, "builder", "build.md", availability, profile, unhealthy));
+      }
+      const report = validateReport("builder", fs.readFileSync(cp, "utf-8"), CONFIG);
+      atomicWriteText(path.join(folder, "build.md"), report);
+      if (report.startsWith("STATUS: BLOCKED\n")) {
+        advance(job, "needs-human");
+        return;
+      }
+      advance(job, "gate");
+    } else if (stage === "gate") {
+      const res = factory("gate", jobId, { check: false });
+      if (res.stdout.trim()) console.log(res.stdout.trim());
+      if (res.status === 0) advance(job, "review");
+      else if (res.status === 1) advance(job, job.round >= job.round_limit ? "needs-human" : "build");
+      else throw new FactoryError(res.stderr.trim() || "gate failed");
+    } else if (stage === "review") {
+      const rd = path.join(folder, `round-${job.round}`);
+      const reviewers = Object.keys(job.agents?.reviewers || {});
+      for (const r of reviewers) {
+        const rp = path.join(rd, `review-${r}.md`);
+        if (!fs.existsSync(rp)) {
+          atomicWriteText(rp, runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
+        }
+      }
+      const refreshed = loadJob(jobId);
+      const anyChanges = Object.values(refreshed.reviews || {}).includes("CHANGES");
+      if (!anyChanges) advance(refreshed, "approve");
+      else advance(refreshed, refreshed.round >= refreshed.round_limit ? "needs-human" : "build");
+    } else if (stage === "approve") {
+      const rd = path.join(folder, `round-${job.round}`);
+      const cp = path.join(rd, "decision-report.md");
+      if (!fs.existsSync(cp)) {
+        atomicWriteText(cp, runStage(job, folder, "approver", "decision.md", availability, profile, unhealthy));
+      }
+      const report = validateReport("approver", fs.readFileSync(cp, "utf-8"), CONFIG);
+      atomicWriteText(path.join(folder, "decision.md"), report);
+      if (report.startsWith("ESCALATE\n")) advance(job, "needs-human");
+      else console.log(factory("job", "open-prs", jobId).stdout.trim());
+    } else {
+      return;
+    }
+  }
+}
+
+async function drainAllEvents(availability, profile, unhealthy, { asyncVisual = false } = {}) {
+  if (!fs.existsSync(JOBS)) return 0;
+  let drained = 0;
+  for (const ent of fs.readdirSync(JOBS, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!ent.isDirectory()) continue;
+    const folder = path.join(JOBS, ent.name);
+    const jf = path.join(folder, "job.json");
+    if (!fs.existsSync(jf)) continue;
+    const job = JSON.parse(fs.readFileSync(jf, "utf-8"));
+    if (!readPendingEvents(folder, Number(job.events_handled || 0)).length) continue;
+
+    await drainJobEvents(job, folder, {
+      asyncVisual,
+      runRoleFn: async (role, outputFile, extraContext) => {
+        const cur = loadJob(job.id);
+        const report = runStage(cur, folder, role, outputFile, availability, profile, unhealthy, extraContext);
+        if (role === "grill") {
+          atomicWriteText(path.join(folder, "grill.md"), report);
+          const inv = extractArtifactBlock(report, "investigation");
+          if (inv) atomicWriteText(path.join(folder, "investigation.md"), inv);
+        }
+        return report;
+      },
+      jobCmdFn: (subcmd, ...cmdArgs) => factory("job", subcmd, ...cmdArgs),
+    });
+    factory("job", "sync", job.id);
+    drained += 1;
+  }
+  return drained;
+}
+
+async function startTask({ title, text, repoArgs, profile, openBrowserFlag = true, port = 5190 }) {
+  const createArgs = ["job", "create-task"];
+  if (title) createArgs.push("--title", title);
+  for (const r of repoArgs || []) createArgs.push("--repo", r);
+  const jobId = factory(...createArgs, { cwd: CALLER_CWD, stdin: text }).stdout.trim();
+  const job = loadJob(jobId);
+
+  if (job.target_repos?.length) {
+    ensureReposContext(job.target_repos, JOBS, CONFIG, { factoryHome: REPO });
+  } else {
+    ensureRepoContext(REPO, JOBS, CONFIG);
+  }
+
+  const availability = await probeProviders(CONFIG, { cachePath: path.join(JOBS, ".probe-cache.json") });
+  const unhealthy = new Set();
+  await runJob(jobId, availability, profile, unhealthy);
+  const base = await ensureDashboardRunning(port);
+  const url = `${base}/?job=${jobId}&tab=deliberation`;
+  if (openBrowserFlag) openBrowser(url);
+  console.log(`factory: started ${jobId} -> ${url}`);
+  return { jobId, url };
+}
+
+async function runQueue(jobFilter, profile, { asyncVisual = false } = {}) {
+  const availability = await probeProviders(CONFIG, { cachePath: path.join(JOBS, ".probe-cache.json") });
+  const availSummary = Object.entries(availability.providers || {})
+    .filter(([, info]) => info.available)
+    .map(([name, info]) => `${name}(${info.models.length})`)
+    .join(", ");
+  if (!availSummary) throw new FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect");
+  console.log(`factory: providers available: ${availSummary} [profile=${profile}]`);
+
+  const unhealthy = new Set();
+  await drainAllEvents(availability, profile, unhealthy, { asyncVisual });
+  const active = localActiveJobs(jobFilter);
+  for (const job of active) {
+    if (job.target_repos?.length) ensureReposContext(job.target_repos, JOBS, CONFIG, { factoryHome: REPO });
+    await runJob(job.id, availability, profile, unhealthy);
+  }
+  if (active.length) process.stdout.write(factory("job", "summary", ...active.map((j) => j.id)).stdout);
+  return 0;
+}
+
+function parseFlags(argv) {
+  const pos = [];
+  const flags = { repo: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--repo" && argv[i + 1]) flags.repo.push(argv[++i]);
+    else if (["--title", "--text", "--file", "--profile", "--port"].includes(a) && argv[i + 1] !== undefined) {
+      flags[a.slice(2)] = argv[++i];
+    } else if (a.startsWith("--")) {
+      flags[a.slice(2)] = true;
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, flags };
+}
+
+async function main(argv) {
+  const [action, ...rest] = argv;
+  const { pos, flags } = parseFlags(rest);
+  const profile = flags.profile || CONFIG.default_profile || "balanced";
+
+  if (!action || action === "-h" || action === "--help") {
+    console.log("Usage: run <start|run|probe|feedback|reject> [options]");
+    return 0;
+  }
+
+  if (action === "probe") {
+    const cachePath = flags["no-cache"] ? null : path.join(JOBS, ".probe-cache.json");
+    const snap = await probeProviders(CONFIG, { cachePath });
+    console.log(JSON.stringify(snap, null, 2));
+    return 0;
+  }
+
+  if (action === "start") {
+    let text = "";
+    if (flags.text !== undefined) text = String(flags.text);
+    else if (flags.file) text = fs.readFileSync(flags.file, "utf-8");
+    else if (flags.stdin || !process.stdin.isTTY) text = fs.readFileSync(0, "utf-8");
+    else throw new FactoryError("provide --text, --file, or --stdin");
+    await startTask({
+      title: flags.title || "",
+      text,
+      repoArgs: flags.repo.length ? flags.repo : null,
+      profile,
+      openBrowserFlag: !flags["no-open"],
+      port: Number(flags.port || 5190),
+    });
+    return 0;
+  }
+
+  if (action === "run") {
+    if (flags.dashboard) await ensureDashboardRunning(Number(flags.port || 5190));
+    const runOnce = async (asyncVisual) => {
+      const reqRes = drainGlobalRequests(JOBS, {
+        createIssueFn: (title, body) => {
+          factory("job", "create-task", "--title", title, { cwd: CALLER_CWD, stdin: body || title });
+        },
+      });
+      await runQueue(pos[0] || null, profile, { asyncVisual });
+      return reqRes;
+    };
+    if (flags.watch) {
+      const hbPath = path.join(JOBS, ".watch-heartbeat");
+      fs.mkdirSync(JOBS, { recursive: true });
+      const stop = () => { try { fs.unlinkSync(hbPath); } catch {} process.exit(0); };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
+      await runOnce(true);
+      while (true) {
+        fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
+        if (hasPendingRequests(JOBS) || hasPendingEvents(JOBS) || localActiveJobs(pos[0] || null).length) {
+          await runOnce(true);
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    return await runOnce(false);
+  }
+
+  if (action === "feedback" || action === "reject") {
+    const res = factory("job", action, pos[0], { stdin: fs.readFileSync(0, "utf-8") });
+    process.stdout.write(res.stdout);
+    return 0;
+  }
+
+  throw new FactoryError(`unknown action ${JSON.stringify(action)}`);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  main(process.argv.slice(2)).catch((err) => {
+    process.stderr.write(`factory run: ${err.message}\n`);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { buildInvocation, classifyError, parseInvocationResult } from "../factory/lib/adapters.mjs";
+import { probeProviders } from "../factory/lib/probe.mjs";
+import { resolveStage, RoutingError } from "../factory/lib/router.mjs";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CONFIG = JSON.parse(fs.readFileSync(path.join(REPO, "factory", "config.json"), "utf-8"));
+
+function withTempDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-test-"));
+  try {
+    return fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("adapters: buildInvocation handles all providers and omits --model for default", () => {
+  withTempDir((tmp) => {
+    const claude = buildInvocation(CONFIG.providers.claude, { provider: "claude", model: "claude-sonnet-5-5", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.ok(claude.argv.includes("--model"));
+    assert.ok(claude.argv.includes("--effort"));
+
+    const codexDefault = buildInvocation(CONFIG.providers.codex, { provider: "codex", model: "default", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.ok(!codexDefault.argv.includes("--model"));
+    assert.ok(codexDefault.argv.includes("exec"));
+
+    const gemini = buildInvocation(CONFIG.providers.gemini, { provider: "gemini", model: "gemini-2.5-pro", effort: "high", tier: "frontier" }, { access: "workspace-write", worktree: tmp, scratchDir: tmp });
+    assert.ok(gemini.argv.includes("yolo"));
+    assert.equal(gemini.effort_applied, "unsupported");
+  });
+});
+
+test("adapters: parseInvocationResult parses Claude and Codex outputs and usage", () => {
+  withTempDir((tmp) => {
+    const claudeInv = buildInvocation(CONFIG.providers.claude, { provider: "claude", model: "claude-sonnet-5-5", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    const cParsed = parseInvocationResult(claudeInv, 0, JSON.stringify({ result: "# Ok\n\n## Summary\n- good", usage: { input_tokens: 100, output_tokens: 50 } }), "");
+    assert.equal(cParsed.ok, true);
+    assert.equal(cParsed.usage.input_tokens, 100);
+
+    const codexInv = buildInvocation(CONFIG.providers.codex, { provider: "codex", model: "default", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    fs.writeFileSync(codexInv.result_file, JSON.stringify({ report: "# Codex\n\n## Summary\n- ok" }), "utf-8");
+    const xParsed = parseInvocationResult(codexInv, 0, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 200, cached_input_tokens: 40, output_tokens: 80 } }) + "\n", "");
+    assert.equal(xParsed.ok, true);
+    assert.equal(xParsed.usage.input_tokens, 160);
+    assert.equal(xParsed.usage.cache_read_tokens, 40);
+  });
+});
+
+test("adapters: classifyError distinguishes provider errors including model_unsupported and auth_deprecated", () => {
+  assert.deepEqual(classifyError(1, "", "Error 429: rate limit exceeded"), ["provider_rate_limit", true]);
+  assert.deepEqual(classifyError(1, "", "401 Unauthorized: invalid API key"), ["provider_auth", true]);
+  assert.deepEqual(classifyError(124, "", "timed out"), ["provider_timeout", true]);
+  assert.deepEqual(classifyError(0, "", "", { invalidReport: true }), ["task_invalid_report", false]);
+  assert.deepEqual(
+    classifyError(1, "", "The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account."),
+    ["provider_model_unsupported", true],
+  );
+  assert.deepEqual(
+    classifyError(1, "", "This client is no longer supported for Gemini Code Assist for individuals."),
+    ["provider_auth_deprecated", true],
+  );
+});
+
+test("router: separates complexity/risk, shifts profiles, escalates builder retries, and filters unhealthy", () => {
+  const avail = {
+    providers: {
+      claude: { available: true, models: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] },
+      codex: { available: true, models: ["default"] },
+    },
+  };
+  const bLow = resolveStage(CONFIG, avail, "builder", { complexity: "low", risk: "high", roundNum: 1 });
+  assert.equal(bLow.tier, "fast");
+  const rHigh = resolveStage(CONFIG, avail, "reviewer-code", { complexity: "low", risk: "high", roundNum: 1 });
+  assert.equal(rHigh.tier, "frontier");
+
+  const bRetry = resolveStage(CONFIG, avail, "builder", { complexity: "low", risk: "low", roundNum: 3 });
+  assert.equal(bRetry.escalated, true);
+  assert.equal(bRetry.tier, "standard");
+
+  const unhealthy = new Set(["claude::claude-haiku-5-5"]);
+  const filtered = resolveStage(CONFIG, avail, "builder", { complexity: "low", unhealthy });
+  assert.equal(filtered.selected.provider, "codex");
+  assert.equal(filtered.selected.model, "default");
+
+  assert.throws(() => resolveStage(CONFIG, { providers: {} }, "builder"), RoutingError);
+});
+
+test("probe: health_check filters unsupported Codex models, flags deprecated Gemini auth, and caches within TTL", async () => {
+  const cfg = {
+    providers: {
+      codex: {
+        kind: "codex-cli",
+        binary: "codex",
+        health_check: ["codex", "-a", "never", "exec", "--ephemeral", "--model", "{model}", "Reply with OK"],
+        models: ["default", "gpt-5.4", "gpt-5.4-mini"],
+      },
+      gemini: {
+        kind: "gemini-cli",
+        binary: "gemini",
+        health_check: ["gemini", "-p", "Reply with OK", "--output-format", "json"],
+        models: ["gemini-2.5-pro"],
+      },
+      "openai-compat": {
+        kind: "openai-compat",
+        binary: "codex",
+        base_url: "http://localhost:11434/v1",
+        models: ["qwen3-coder", "llama3.3"],
+      },
+    },
+    probe: { timeout_seconds: 5, cache_ttl_seconds: 300 },
+  };
+  let fetchCalls = 0;
+  const fakeFetch = async () => {
+    fetchCalls += 1;
+    return { data: [{ id: "qwen3-coder" }] };
+  };
+  const fakeRun = (argv) => {
+    if (argv[0] === "codex") {
+      if (argv.includes("--model")) {
+        const m = argv[argv.indexOf("--model") + 1];
+        return [1, "", `The '${m}' model is not supported when using Codex with a ChatGPT account.`];
+      }
+      return [0, "OK", ""];
+    }
+    if (argv[0] === "gemini") {
+      return [1, "", "This client is no longer supported for Gemini Code Assist for individuals."];
+    }
+    return [0, "", ""];
+  };
+
+  await withTempDir(async (tmp) => {
+    const cachePath = path.join(tmp, "probe-cache.json");
+    const snap = await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: fakeRun, fetchJson: fakeFetch, env: {}, cachePath, now: 1000 });
+    assert.equal(snap.providers.codex.available, true);
+    assert.deepEqual(snap.providers.codex.models, ["default"]);
+    assert.equal(snap.providers.codex.source, "health_check");
+    assert.equal(snap.providers.gemini.available, false);
+    assert.ok(snap.providers.gemini.reason.startsWith("auth_deprecated:"));
+    assert.deepEqual(snap.providers["openai-compat"].models, ["qwen3-coder"]);
+    assert.equal(fetchCalls, 1);
+
+    // Cached within TTL
+    await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: fakeRun, fetchJson: fakeFetch, env: {}, cachePath, now: 1100 });
+    assert.equal(fetchCalls, 1);
+  });
+});
