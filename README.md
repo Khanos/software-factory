@@ -8,22 +8,35 @@ project's checks, and reviews the change before handing it off or merging it.
 
 ## Install
 
-Open Codex or Claude Code in the GitHub project that will run the factory and
-paste:
+Open your coding agent (Claude Code, Codex, Antigravity, etc.) in the target GitHub project and paste:
 
 ```text
-Install Software Factory in this project from:
-https://github.com/Khanos/software-factory
+Install and configure `software-factory` from https://github.com/Khanos/software-factory into this target repository by following these exact steps:
 
-Follow INSTALL.md in that repository and use the same repository as the
-source for all files. Configure factory/checks.sh for this project and show
-me the changes before pushing or changing anything on GitHub.
+1. Copy files and permissions
+   - Verify `python3` (3.10+) and `node` are available on PATH.
+   - Copy `factory/` (including `bin/`, `lib/`, `agents/`, `config.json`, `checks.sh`, `index.sh`, `dashboard.html`, and `schema.json`) and `.agents/skills/factory/SKILL.md` into the root of this project. Exclude `factory/jobs/`, `tests/`, and `__pycache__/`.
+   - Create the symlink `.claude/skills/factory/SKILL.md` pointing to `../../../.agents/skills/factory/SKILL.md`.
+   - Make `factory/bin/*`, `factory/checks.sh`, and `factory/index.sh` executable (`chmod +x`).
+
+2. Update `.gitignore`
+   - Add `factory/jobs/` and `.worktrees/` to the project's `.gitignore` (without duplicating existing entries).
+
+3. Configure `factory/checks.sh`
+   - Inspect this project's stack (`package.json`, `pyproject.toml`, `Makefile`, `Cargo.toml`, `go.mod`, CI workflows, etc.).
+   - Replace the placeholder in `factory/checks.sh` with the project's real lint, typecheck, test, and build commands using `set -euo pipefail`. Keep it non-interactive and read-only (no `--fix` or `--update-snapshots`), and install dependencies if a fresh Git worktree needs them.
+   - Run `./factory/checks.sh` to verify it passes on the current repo state (if it fails, report the exact reason without modifying project code).
+
+4. Configure `factory/config.json` and GitHub labels
+   - Detect the repository's default branch (`git symbolic-ref refs/remotes/origin/HEAD` or current branch) and update `base_branch` in `factory/config.json`.
+   - If the repo has a GitHub remote and `gh auth status` is authenticated, detect an allowed `merge_method` (`merge`, `squash`, or `rebase`) for `factory/config.json`, and create (if missing) the labels `factory`, `factory:grill`, `factory:needs-info`, and `factory:needs-human` with `gh label create`.
+
+5. Final verification
+   - Run `./factory/bin/run probe --no-cache` to verify available AI providers and models.
+   - Give me a short summary of: files created/modified, commands configured in `factory/checks.sh`, detected providers, and any remaining manual steps. Do not commit yet.
 ```
 
-You need a Git repository with a GitHub `origin`, Python 3.10 or later, and an
-authenticated GitHub CLI with permission to push branches, manage labels,
-and open PRs. Sign in to Codex CLI or use Claude Code 2.1.257 or later.
-See [INSTALL.md](INSTALL.md) for the file list and setup details.
+You need a Git repository with a GitHub `origin`, Python 3.10+, Node.js (for `factory/bin/dashboard`), and an authenticated GitHub CLI (`gh`) with permission to push branches, manage labels, and open PRs. Sign in to at least one supported provider CLI (`claude`, `codex`, or `gemini`). See [INSTALL.md](INSTALL.md) for additional setup details.
 
 Commit the factory files and push them to your project's base branch. Create
 the factory labels from the install guide, then add `factory` to one small
