@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { readActivityChunk } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
-import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
+import { jobWorktreePath, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const FACTORY_HOME = resolveFactoryHome();
@@ -258,6 +258,174 @@ function runExploreThreadAsync({ factoryHome, jobsDir, jobDir, cardId, question,
   });
 }
 
+function extractSummaryBullets(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const text = fs.readFileSync(filePath, "utf-8").replace(/\r/g, "");
+  const m = text.match(/(?:^|\n)##\s+Summary\s*\n([\s\S]*?)(?=\n##\s|$)/);
+  if (!m) return [];
+  return m[1]
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^[-*+]\s+/.test(l))
+    .map((l) => l.replace(/^[-*+]\s+/, "").trim())
+    .slice(0, 8);
+}
+
+function gitSafe(cwd, args) {
+  if (!cwd || !fs.existsSync(cwd)) return null;
+  const res = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 5000 });
+  if (res.status !== 0) return null;
+  return (res.stdout || "").trim();
+}
+
+function collectRepoDiff(cwd, baseBranch, headRef = "HEAD") {
+  if (!cwd || !fs.existsSync(cwd)) return { commit: null, files: [] };
+  const commit = gitSafe(cwd, ["rev-parse", "--short", headRef]);
+  const baseCandidates = [`origin/${baseBranch}`, baseBranch];
+  let baseRef = null;
+  for (const cand of baseCandidates) {
+    if (gitSafe(cwd, ["rev-parse", "--verify", cand])) {
+      baseRef = cand;
+      break;
+    }
+  }
+  if (!baseRef) return { commit, files: [] };
+  const range = `${baseRef}...${headRef}`;
+  const statusOut = gitSafe(cwd, ["diff", "--name-status", range]);
+  const numstatOut = gitSafe(cwd, ["diff", "--numstat", range]);
+  if (statusOut === null && numstatOut === null) return { commit, files: [] };
+
+  const statusMap = new Map();
+  for (const line of (statusOut || "").split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const st = (parts[0] || "M")[0].toUpperCase();
+    const filePath = parts[parts.length - 1];
+    if (filePath) statusMap.set(filePath, st === "R" ? "M" : st);
+  }
+  const files = [];
+  for (const line of (numstatOut || "").split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const added = parts[0] === "-" ? 0 : Number(parts[0]) || 0;
+    const deleted = parts[1] === "-" ? 0 : Number(parts[1]) || 0;
+    const filePath = parts.slice(2).join("\t");
+    files.push({
+      status: statusMap.get(filePath) || "M",
+      path: filePath,
+      added,
+      deleted,
+    });
+  }
+  if (!files.length && statusMap.size) {
+    for (const [filePath, st] of statusMap.entries()) {
+      files.push({ status: st, path: filePath, added: 0, deleted: 0 });
+    }
+  }
+  return { commit, files };
+}
+
+function buildJobDetails(jobDir, job) {
+  const rawRepos = Array.isArray(job.target_repos) && job.target_repos.length
+    ? job.target_repos
+    : [{
+        name: job.worktree ? path.basename(job.worktree) : path.basename(FACTORY_HOME),
+        path: FACTORY_HOME,
+        base_branch: "main",
+        pr_url: job.pr_url || null,
+        pr: job.pr || null,
+      }];
+
+  const repos = [];
+  const allFiles = [];
+  for (const r of rawRepos) {
+    const wtCandidate = jobWorktreePath(jobDir, r.name);
+    const activeWt = fs.existsSync(wtCandidate)
+      ? wtCandidate
+      : (job.worktree && fs.existsSync(job.worktree) ? job.worktree : null);
+    const baseBranch = r.base_branch || "main";
+    const diff = activeWt
+      ? collectRepoDiff(activeWt, baseBranch, "HEAD")
+      : (job.branch && r.path && fs.existsSync(r.path) ? collectRepoDiff(r.path, baseBranch, job.branch) : { commit: null, files: [] });
+
+    repos.push({
+      name: r.name,
+      path: r.path || FACTORY_HOME,
+      worktree: activeWt || wtCandidate,
+      worktree_exists: Boolean(activeWt),
+      branch: job.branch || null,
+      base_branch: baseBranch,
+      commit: diff.commit,
+      pr: r.pr ?? job.pr ?? null,
+      pr_url: r.pr_url || job.pr_url || null,
+      files_count: diff.files.length,
+    });
+    for (const f of diff.files) {
+      allFiles.push({ ...f, repo: rawRepos.length > 1 ? r.name : null });
+    }
+  }
+
+  // Latest round checks.md
+  let latestRound = Number(job.round || 0);
+  if (fs.existsSync(jobDir)) {
+    for (const ent of fs.readdirSync(jobDir)) {
+      const m = ent.match(/^round-(\d+)$/);
+      if (m && fs.existsSync(path.join(jobDir, ent, "checks.md"))) {
+        latestRound = Math.max(latestRound, Number(m[1]));
+      }
+    }
+  }
+  const checksRel = latestRound > 0 ? `round-${latestRound}/checks.md` : null;
+  const checksPath = checksRel ? path.join(jobDir, checksRel) : null;
+  let gateInfo = {
+    verdict: job.gate || null,
+    round: latestRound || null,
+    script: "checks.sh",
+    report_path: checksPath && fs.existsSync(checksPath) ? checksRel : null,
+    summary: [],
+    test_lines: [],
+  };
+  if (checksPath && fs.existsSync(checksPath)) {
+    const raw = fs.readFileSync(checksPath, "utf-8").replace(/\r/g, "");
+    const gm = raw.match(/^GATE:\s*(PASS|FAIL)/m);
+    if (gm) gateInfo.verdict = gm[1];
+    gateInfo.summary = extractSummaryBullets(checksPath);
+    const codeMatch = raw.match(/##\s+checks\.sh[\s\S]*?```\n([\s\S]*?)\n```/);
+    if (codeMatch) {
+      const lines = codeMatch[1].split("\n").map((l) => l.trim()).filter(Boolean);
+      const interesting = lines.filter((l) => /^(?:[✔✖ℹ]|tests|pass|fail|ok|passed|failed|\d+\s+pass)/i.test(l));
+      gateInfo.test_lines = (interesting.length ? interesting : lines).slice(-8);
+    }
+  }
+
+  const totalAdded = allFiles.reduce((s, f) => s + (f.added || 0), 0);
+  const totalDeleted = allFiles.reduce((s, f) => s + (f.deleted || 0), 0);
+
+  return {
+    id: job.id,
+    title: job.title,
+    stage: job.stage,
+    round: job.round || 0,
+    ceremony: job.ceremony || null,
+    reviews: job.reviews || {},
+    phases: Array.isArray(job.phases) ? job.phases : [],
+    current_phase: job.current_phase || null,
+    repos,
+    what_was_done: {
+      build_summary: extractSummaryBullets(path.join(jobDir, "build.md")),
+      decision_summary: extractSummaryBullets(path.join(jobDir, "decision.md")),
+    },
+    gate: gateInfo,
+    changed_files: {
+      total: allFiles.length,
+      added: totalAdded,
+      deleted: totalDeleted,
+      files: allFiles,
+    },
+  };
+}
+
 function startServer(opts) {
   const token = opts.lan ? crypto.randomBytes(12).toString("hex") : null;
   const host = opts.lan ? "0.0.0.0" : "127.0.0.1";
@@ -404,6 +572,11 @@ function startServer(opts) {
       fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + "\n", "utf-8");
       fs.renameSync(tmp, draftsPath);
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "GET" && sub === "details") {
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      return sendJson(res, 200, buildJobDetails(dir, job));
     }
 
     if (req.method === "GET" && sub === "terminal") {

@@ -261,6 +261,7 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       assert.ok(html.includes("submitDiscussionAsk") && html.includes("data-retry-ask") && html.includes("Thinking…") && html.includes("!e.shiftKey"));
       assert.ok(html.includes('data-side-tab="terminal"') && html.includes("badge-terminal") && html.includes("btn-term-jump") && html.includes("stripAnsi"));
       assert.ok(html.includes("cer-badge") && html.includes("start-ceremony") && html.includes("data-ceremony-override") && html.includes("Finish Grill → Build (TDD)") && html.includes("phase-stepper") && html.includes("Verify &amp; Continue to Phase") && html.includes("data-act-continue-phase") && html.includes("ceremonyStageTrackHtml"));
+      assert.ok(html.includes('data-ws-tab="details"') && html.includes("d-details") && html.includes("renderDetailsPane") && html.includes("data-copy-path") && html.includes("data-drawer-report"));
       assert.ok(!html.includes("prompt("));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
@@ -749,5 +750,83 @@ test("ceremony Paso 2: extractPlanPhases, phase-check/continue-phase/feedback, c
     const approverPrompt = buildStagePrompt(repo, cfg, upgraded, ejdir, "approver", "decision.md", "Base");
     assert.ok(approverPrompt.includes("Doubt-driven & Rollback check"));
     assert.ok(ceremonyPromptBlock("high_stakes", "reviewer-security").includes("Doubt-Driven & Security Hardening"));
+  });
+});
+
+test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff numstat, gate tests, and build/decision summaries", async () => {
+  await withTempDir(async (tmp) => {
+    const repo = path.join(tmp, "candle-app");
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args) => {
+      const r = spawnSync("git", args, {
+        cwd: repo,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" },
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    git("init", "-b", "main");
+    fs.writeFileSync(path.join(repo, "app.js"), "export const a = 1;\n");
+    git("add", ".");
+    git("commit", "-m", "init");
+
+    git("checkout", "-b", "factory/001-glow");
+    fs.writeFileSync(path.join(repo, "app.js"), "export const a = 2;\nexport const b = 3;\n");
+    fs.writeFileSync(path.join(repo, "glow.js"), "export const radius = 12;\n");
+    git("add", ".");
+    git("commit", "-m", "feat: improve glow");
+
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "001-glow");
+    fs.mkdirSync(path.join(jobDir, "round-1"), { recursive: true });
+    fs.writeFileSync(
+      path.join(jobDir, "job.json"),
+      JSON.stringify({
+        id: "001-glow",
+        issue: null,
+        title: "Improve candle glow",
+        stage: "pr-ready",
+        round: 1,
+        branch: "factory/001-glow",
+        worktree: path.join(jobDir, "worktrees", "candle-app"), // intentionally absent to verify fallback to repo branch
+        ceremony: { level: "small_feature", source: "auto", locked: false },
+        gate: "PASS",
+        reviews: { code: "PASS", ui: "PASS" },
+        target_repos: [{ name: "candle-app", path: repo, base_branch: "main", pr: 42, pr_url: "https://github.com/org/candle-app/pull/42" }],
+      }),
+    );
+    fs.writeFileSync(path.join(jobDir, "build.md"), "STATUS: READY\n\n# Build\n\n## Summary\n- Increased glow radius\n- Added glow.js helper\n");
+    fs.writeFileSync(path.join(jobDir, "decision.md"), "APPROVE\n\n## Summary\n- All criteria verified\n");
+    fs.writeFileSync(
+      path.join(jobDir, "round-1", "checks.md"),
+      "GATE: PASS\n\n## Summary\n- checks.sh passed in 2s\n\n## checks.sh\nExit 0 in 2s:\n\n```\n✔ glow renders\nℹ tests 2\nℹ pass 2\nℹ fail 0\n```\n",
+    );
+
+    const srv = await startDashboard(jobsDir);
+    try {
+      const base = srv.ready.url.replace(/\/$/, "");
+      const res = await fetch(`${base}/api/jobs/001-glow/details`);
+      assert.equal(res.status, 200);
+      const det = await res.json();
+      assert.equal(det.repos.length, 1);
+      assert.equal(det.repos[0].name, "candle-app");
+      assert.equal(det.repos[0].pr, 42);
+      assert.ok(det.repos[0].commit && det.repos[0].commit.length >= 7);
+      assert.equal(det.changed_files.total, 2);
+      const byPath = Object.fromEntries(det.changed_files.files.map((f) => [f.path, f]));
+      assert.equal(byPath["app.js"].status, "M");
+      assert.equal(byPath["app.js"].added, 2);
+      assert.equal(byPath["app.js"].deleted, 1);
+      assert.equal(byPath["glow.js"].status, "A");
+      assert.equal(det.gate.verdict, "PASS");
+      assert.equal(det.gate.report_path, "round-1/checks.md");
+      assert.ok(det.gate.test_lines.some((l) => l.includes("pass 2")));
+      assert.deepEqual(det.what_was_done.build_summary, ["Increased glow radius", "Added glow.js helper"]);
+      assert.deepEqual(det.what_was_done.decision_summary, ["All criteria verified"]);
+      assert.equal(det.ceremony.level, "small_feature");
+      assert.equal(det.reviews.code, "PASS");
+    } finally {
+      srv.proc.kill();
+    }
   });
 });

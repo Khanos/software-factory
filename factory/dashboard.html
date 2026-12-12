@@ -731,6 +731,39 @@
   .phase-step .ps-title { font-weight: 500; color: var(--text); }
   .phase-step .ps-meta { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-top: 4px; }
   .phase-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--bg); margin-top: 12px; }
+  .det-grid { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
+  .det-card {
+    border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 14px 16px;
+  }
+  .det-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  }
+  .det-head h4 { margin: 0; font-size: 12px; font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .det-kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 12.5px; align-items: center; }
+  .det-kv .k { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .det-kv .v { font-family: var(--mono); font-size: 12px; color: var(--text); word-break: break-all; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .det-repo + .det-repo { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+  .det-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.55; color: var(--text); }
+  .det-list li { margin: 3px 0; }
+  .det-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .det-tests {
+    margin-top: 8px; padding: 9px 11px; border-radius: 7px; background: var(--bg); border: 1px solid var(--line);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: var(--muted); white-space: pre-wrap;
+  }
+  .file-list { display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 12px; }
+  .file-row {
+    display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center;
+    padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  }
+  .f-st { font-size: 10.5px; font-weight: 700; text-align: center; border-radius: 4px; padding: 1px 0; }
+  .f-st.A { color: var(--pass); background: var(--ok-soft); }
+  .f-st.M { color: var(--changes); background: var(--stage-soft); }
+  .f-st.D { color: var(--human); background: var(--careful-soft); }
+  .f-path { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .f-stat { font-size: 11px; white-space: nowrap; }
+  .f-stat .add { color: var(--pass); margin-right: 6px; }
+  .f-stat .del { color: var(--human); }
   .unstaged-warn { font-family: var(--mono); font-size: 11.5px; color: var(--human); }
   .side-pane.collapsed .side-content, .side-pane.collapsed .side-tabs { display: none; }
   .side-pane.collapsed .pane-head { flex-direction: column; padding: 10px 6px; }
@@ -871,6 +904,7 @@
         <button class="ws-tab" data-ws-tab="decisions">Decisions</button>
         <button class="ws-tab" data-ws-tab="visual">Visual</button>
         <button class="ws-tab on" data-ws-tab="reports">Reports</button>
+        <button class="ws-tab" data-ws-tab="details">Details</button>
       </div>
       <button class="close" data-close aria-label="Close">×</button>
     </div>
@@ -879,6 +913,7 @@
       <article class="doc" id="d-reports-wrap"><div class="md" id="d-doc"></div></article>
       <section class="ws-pane" id="d-decisions" style="display:none"></section>
       <section class="ws-pane" id="d-visual" style="display:none"></section>
+      <section class="ws-pane" id="d-details" style="display:none"></section>
     </div>
   </aside>
 </div>
@@ -2310,6 +2345,90 @@ function setWsTab(tab) {
   $('d-reports-wrap').style.display = isReports ? '' : 'none'
   $('d-decisions').style.display = tab === 'decisions' ? '' : 'none'
   $('d-visual').style.display = tab === 'visual' ? '' : 'none'
+  $('d-details').style.display = tab === 'details' ? '' : 'none'
+}
+
+function renderDetailsPane(job, details) {
+  const host = $('d-details')
+  if (!host) return
+  if (!details) {
+    host.innerHTML = '<p class="note">Details unavailable in static mode.</p>'
+    return
+  }
+  const reposHtml = (details.repos || []).map((r) => `
+    <div class="det-repo">
+      <div class="det-kv">
+        <span class="k">Repository</span>
+        <span class="v"><strong>${esc(r.name)}</strong>${r.pr_url ? `<a href="${esc(r.pr_url)}" target="_blank" rel="noopener">PR #${esc(r.pr || '')} ↗</a>` : ''}</span>
+        <span class="k">Directory</span>
+        <span class="v"><span>${esc(r.path)}</span><button type="button" class="btn" data-copy-path="${esc(r.path)}" style="padding:2px 7px;font-size:11px">Copy path</button></span>
+        <span class="k">Worktree</span>
+        <span class="v"><span>${esc(r.worktree || '—')}</span>${r.worktree_exists ? '' : '<span class="kbd-hint">(not created / cleaned)</span>'}</span>
+        <span class="k">Branch</span>
+        <span class="v"><span>${esc(r.branch || '—')}</span><span class="kbd-hint">← ${esc(r.base_branch || 'main')}</span>${r.commit ? `<span class="cer-badge">${esc(r.commit)}</span>` : ''}</span>
+      </div>
+    </div>`).join('') || '<p class="q-body">No target repository metadata.</p>'
+
+  const buildBullets = details.what_was_done?.build_summary || []
+  const decBullets = details.what_was_done?.decision_summary || []
+  const reviewPills = Object.entries(details.reviews || {}).map(([name, verdict]) => {
+    const cls = verdict === 'PASS' ? 'small_tweak' : verdict === 'CHANGES' ? 'big_or_fuzzy' : ''
+    return `<span class="cer-badge ${cls}">${esc(name)}: ${esc(verdict)}</span>`
+  }).join('')
+  const cerBadge = ceremonyBadgeHtml(details)
+  const whatDoneHtml = `
+    ${buildBullets.length ? `<ul class="det-list">${buildBullets.map((b) => `<li>${inline(b)}</li>`).join('')}</ul>` : '<p class="q-body">No build summary recorded yet.</p>'}
+    ${decBullets.length ? `<div class="kbd-hint" style="margin:10px 0 4px;text-transform:uppercase">Approver decision</div><ul class="det-list">${decBullets.map((b) => `<li>${inline(b)}</li>`).join('')}</ul>` : ''}
+    <div class="det-pills">
+      ${cerBadge}
+      <span class="cer-badge">Round ${esc(details.round || 0)}</span>
+      ${reviewPills}
+    </div>`
+
+  const g = details.gate || {}
+  const gateCls = g.verdict === 'PASS' ? 'small_tweak' : g.verdict === 'FAIL' ? 'high_stakes' : ''
+  const gateHtml = `
+    ${g.summary?.length ? `<ul class="det-list">${g.summary.map((s) => `<li>${inline(s)}</li>`).join('')}</ul>` : '<p class="q-body">Gate checks have not run yet.</p>'}
+    ${g.test_lines?.length ? `<div class="det-tests">${esc(g.test_lines.join('\n'))}</div>` : ''}`
+
+  const cf = details.changed_files || { total: 0, added: 0, deleted: 0, files: [] }
+  const filesHtml = cf.files?.length
+    ? `<div class="file-list">${cf.files.map((f) => `
+        <div class="file-row">
+          <span class="f-st ${esc(f.status)}">${esc(f.status)}</span>
+          <span class="f-path" title="${esc(f.path)}">${f.repo ? `<span class="kbd-hint">[${esc(f.repo)}] </span>` : ''}${esc(f.path)}</span>
+          <span class="f-stat"><span class="add">+${esc(f.added)}</span><span class="del">-${esc(f.deleted)}</span></span>
+        </div>`).join('')}</div>`
+    : '<p class="q-body">No changed files detected on this branch yet.</p>'
+
+  host.innerHTML = `
+    <div class="det-grid">
+      <section class="det-card">
+        <div class="det-head"><h4>Repository &amp; Branch</h4></div>
+        ${reposHtml}
+      </section>
+      <section class="det-card">
+        <div class="det-head"><h4>What was done</h4><span class="kbd-hint">${esc(details.stage)}</span></div>
+        ${whatDoneHtml}
+      </section>
+      <section class="det-card">
+        <div class="det-head">
+          <h4>Tests &amp; Gate (${esc(g.script || 'checks.sh')})</h4>
+          <div style="display:flex;align-items:center;gap:8px">
+            ${g.verdict ? `<span class="cer-badge ${gateCls}">GATE: ${esc(g.verdict)}</span>` : ''}
+            ${g.report_path ? `<button type="button" class="btn" data-drawer-report="${esc(g.report_path)}" style="padding:2px 8px;font-size:11px">View full report</button>` : ''}
+          </div>
+        </div>
+        ${gateHtml}
+      </section>
+      <section class="det-card">
+        <div class="det-head">
+          <h4>Changed files (${esc(cf.total)} ${cf.total === 1 ? 'file' : 'files'})</h4>
+          <span class="f-stat"><span class="add">+${esc(cf.added)}</span><span class="del">-${esc(cf.deleted)}</span></span>
+        </div>
+        ${filesHtml}
+      </section>
+    </div>`
 }
 
 function renderDecisionsPane(job, grill) {
@@ -2436,8 +2555,16 @@ async function refreshDrawer() {
       const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/grill`), { cache: 'no-store' })
       if (res.ok) currentGrill = await res.json()
     } catch {}
+    let currentDetails = null
+    try {
+      const dres = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/details`), { cache: 'no-store' })
+      if (dres.ok) currentDetails = await dres.json()
+    } catch {}
     renderDecisionsPane(job, currentGrill)
     await renderVisualPane(job, currentGrill)
+    renderDetailsPane(job, currentDetails)
+  } else {
+    renderDetailsPane(job, null)
   }
 
   const base = useApi ? `/api/jobs/${encodeURIComponent(job.id)}/report/` : `jobs/${job.id}/`
@@ -2485,7 +2612,13 @@ async function openDrawer(id) {
   openText = undefined
   stagedAnswers.clear()
   const job = jobs.find((j) => j.id === id)
-  const defaultTab = (useApi && job && ['grill', 'needs-info', 'needs-human'].includes(job.stage)) ? 'decisions' : 'reports'
+  const defaultTab = !useApi
+    ? 'reports'
+    : (job && ['needs-human', 'pr-ready', 'merged', 'rejected'].includes(job.stage))
+      ? 'details'
+      : (job && ['grill', 'needs-info', 'phase-check'].includes(job.stage))
+        ? 'decisions'
+        : 'reports'
   setWsTab(defaultTab)
   document.body.classList.add('open')
   try {
@@ -2843,6 +2976,21 @@ document.addEventListener('click', async (e) => {
     return
   }
 
+  const copyPathEl = e.target.closest('[data-copy-path]')
+  if (copyPathEl) {
+    const p = copyPathEl.dataset.copyPath
+    try { await navigator.clipboard.writeText(p) } catch {}
+    copyPathEl.textContent = 'Copied ✓'
+    setTimeout(() => { if (copyPathEl.isConnected) copyPathEl.textContent = 'Copy path' }, 1400)
+    return
+  }
+  const drawerReportEl = e.target.closest('[data-drawer-report]')
+  if (drawerReportEl) {
+    openPath = drawerReportEl.dataset.drawerReport
+    openText = undefined
+    setWsTab('reports')
+    return refreshDrawer()
+  }
   const tabEl = e.target.closest('[data-ws-tab]')
   if (tabEl) return setWsTab(tabEl.dataset.wsTab)
   const pickEl = e.target.closest('[data-pick-q]')
