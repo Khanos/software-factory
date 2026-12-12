@@ -691,6 +691,46 @@
     position: absolute; right: 16px; bottom: 14px; z-index: 5;
     box-shadow: 0 4px 16px rgba(0, 0, 0, .4); border-radius: 999px;
   }
+  .cer-badge {
+    display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 10px;
+    font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+    padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+  }
+  .cer-badge.small_tweak { color: var(--pass); border-color: color-mix(in srgb, var(--pass) 45%, var(--line)); background: var(--ok-soft); }
+  .cer-badge.small_feature { color: var(--active); border-color: color-mix(in srgb, var(--active) 45%, var(--line)); background: color-mix(in srgb, var(--active) 12%, transparent); }
+  .cer-badge.big_or_fuzzy { color: var(--changes); border-color: var(--stage-line); background: var(--stage-soft); }
+  .cer-badge.high_stakes { color: var(--human); border-color: var(--careful-line); background: var(--careful-soft); }
+  .cer-select {
+    font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 7px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); cursor: pointer;
+  }
+  .cer-select.small_tweak { border-color: color-mix(in srgb, var(--pass) 50%, var(--line)); color: var(--pass); }
+  .cer-select.small_feature { border-color: color-mix(in srgb, var(--active) 50%, var(--line)); color: var(--active); }
+  .cer-select.big_or_fuzzy { border-color: var(--stage-line); color: var(--changes); }
+  .cer-select.high_stakes { border-color: var(--careful-line); color: var(--human); }
+  .stage-track {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 3px; margin: 7px 0 6px;
+    font-family: var(--mono); font-size: 9.5px; color: var(--faint);
+  }
+  .stage-track .st { padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); }
+  .stage-track .st.done { color: var(--pass); border-color: color-mix(in srgb, var(--pass) 35%, var(--line)); }
+  .stage-track .st.cur { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 600; }
+  .stage-track .arr { color: var(--faint); opacity: .6; }
+  .phase-stepper {
+    display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 18px;
+  }
+  .phase-step {
+    flex: 1; min-width: 150px; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); font-size: 12.5px;
+  }
+  .phase-step.verified { border-color: color-mix(in srgb, var(--pass) 45%, var(--line)); background: var(--ok-soft); }
+  .phase-step.awaiting-check { border-color: var(--stage-line); background: var(--stage-soft); box-shadow: 0 0 0 1px var(--changes); }
+  .phase-step .ps-head { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; margin-bottom: 4px; color: var(--muted); }
+  .phase-step.verified .ps-head { color: var(--pass); }
+  .phase-step.awaiting-check .ps-head { color: var(--changes); font-weight: 600; }
+  .phase-step .ps-title { font-weight: 500; color: var(--text); }
+  .phase-step .ps-meta { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-top: 4px; }
+  .phase-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--bg); margin-top: 12px; }
   .unstaged-warn { font-family: var(--mono); font-size: 11.5px; color: var(--human); }
   .side-pane.collapsed .side-content, .side-pane.collapsed .side-tabs { display: none; }
   .side-pane.collapsed .pane-head { flex-direction: column; padding: 10px 6px; }
@@ -740,6 +780,16 @@
     <div id="start-grill-form" class="start-form" style="display:none">
       <input class="t-in" id="start-title" placeholder="New task title…">
       <textarea id="start-body" placeholder="Context or goal (optional)…"></textarea>
+      <div style="display:flex;align-items:center;gap:8px">
+        <label for="start-ceremony" class="kbd-hint" style="white-space:nowrap">Ceremony:</label>
+        <select class="t-in cer-select" id="start-ceremony">
+          <option value="auto">Auto (match stakes)</option>
+          <option value="small_tweak">Small Tweak</option>
+          <option value="small_feature">Small Feature · TDD</option>
+          <option value="big_or_fuzzy">Big / Fuzzy (Phased)</option>
+          <option value="high_stakes">High Stakes</option>
+        </select>
+      </div>
       <div class="q-tools">
         <button class="btn primary" id="btn-submit-start">Create task</button>
         <button class="btn" id="btn-cancel-start">Cancel</button>
@@ -756,7 +806,8 @@
         <h2 id="delib-job-title">Select a task from the Inbox</h2>
         <div class="kbd-hint" id="delib-job-meta">Shortcuts: j/k navigate · Enter accept recommended · e explore · d defer · ⌘↩ send</div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span id="delib-job-ceremony"></span>
         <div class="links" id="delib-job-links"></div>
         <button class="btn" id="btn-toggle-levels" title="Explain attention levels">Levels</button>
       </div>
@@ -843,17 +894,24 @@ const COLUMNS = [
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-human'], cls: 'human' },
+  { label: 'Needs human', who: 'you', stages: ['needs-human', 'phase-check'], cls: 'human' },
   { label: 'Done', who: 'pr-ready · merged · rejected', stages: ['pr-ready', 'merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
 const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'merging'])
 const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
+const CEREMONY_META = {
+  small_tweak: { short: 'Tweak', full: 'Small Tweak' },
+  small_feature: { short: 'Feature · TDD', full: 'Small Feature · TDD' },
+  big_or_fuzzy: { short: 'Phased', full: 'Big / Fuzzy (Phased)' },
+  high_stakes: { short: 'High Stakes', full: 'High Stakes' },
+}
+const EARLY_CEREMONY_STAGES = new Set(['intake', 'grill', 'needs-info'])
 const URL_PARAMS = new URLSearchParams(location.search)
 const AUTH_TOKEN = URL_PARAMS.get('t') || ''
 const INITIAL_JOB_PARAM = URL_PARAMS.get('job') || null
 const INITIAL_TAB_PARAM = URL_PARAMS.get('tab') === 'monitoring' ? 'monitoring' : 'deliberation'
-const DELIB_STAGES = new Set(['grill', 'needs-info', 'needs-human'])
+const DELIB_STAGES = new Set(['grill', 'needs-info', 'phase-check', 'needs-human'])
 let useApi = false
 let mainTab = INITIAL_TAB_PARAM
 let sideTab = 'discussion'
@@ -975,6 +1033,54 @@ function jobRef(job) {
   return job.issue ? `#${job.issue}` : job.id.split('-')[0]
 }
 
+function ceremonyBadgeHtml(job) {
+  const level = job?.ceremony?.level
+  if (!level || !CEREMONY_META[level]) return ''
+  return `<span class="cer-badge ${esc(level)}" title="${esc(CEREMONY_META[level].full)}">${esc(CEREMONY_META[level].short)}</span>`
+}
+
+function ceremonyStageTrackHtml(job) {
+  const level = job?.ceremony?.level
+  if (!level) return ''
+  const phases = Array.isArray(job.phases) ? job.phases : []
+  const curPhase = Number(job.current_phase || 1)
+  const steps = level === 'small_tweak'
+    ? [
+        { k: 'intake', label: 'Intake', match: ['intake', 'needs-info'] },
+        { k: 'build', label: 'Build', match: ['build'] },
+        { k: 'gate', label: 'Gate', match: ['gate'] },
+        { k: 'pr', label: 'PR', match: ['pr-ready', 'merged'] },
+      ]
+    : level === 'small_feature'
+      ? [
+          { k: 'intake', label: 'Intake', match: ['intake', 'needs-info'] },
+          { k: 'grill', label: 'Grill', match: ['grill'] },
+          { k: 'build', label: 'Build (TDD)', match: ['build'] },
+          { k: 'gate', label: 'Gate', match: ['gate'] },
+          { k: 'review', label: 'Review', match: ['review'] },
+          { k: 'approve', label: 'Approve', match: ['approve', 'merging'] },
+          { k: 'pr', label: 'PR', match: ['pr-ready', 'merged'] },
+        ]
+      : [
+          { k: 'intake', label: 'Intake', match: ['intake', 'needs-info'] },
+          { k: 'grill', label: 'Grill', match: ['grill'] },
+          { k: 'spec', label: 'Spec', match: ['spec'] },
+          {
+            k: 'build',
+            label: level === 'big_or_fuzzy' && phases.length > 1 ? `Phases (${Math.min(curPhase, phases.length)}/${phases.length})` : 'Build',
+            match: ['build', 'gate', 'phase-check'],
+          },
+          { k: 'review', label: level === 'high_stakes' ? 'Full Review' : 'Review', match: ['review'] },
+          { k: 'approve', label: 'Approve', match: ['approve', 'merging'] },
+          { k: 'pr', label: 'PR', match: ['pr-ready', 'merged'] },
+        ]
+  const curIdx = steps.findIndex((s) => s.match.includes(job.stage))
+  return `<div class="stage-track">${steps.map((s, idx) => {
+    const cls = curIdx === -1 ? '' : idx < curIdx ? 'done' : idx === curIdx ? 'cur' : ''
+    return `${idx > 0 ? '<span class="arr">→</span>' : ''}<span class="st ${cls}">${esc(s.label)}</span>`
+  }).join('')}</div>`
+}
+
 function relativeTime(iso) {
   if (!iso) return ''
   const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
@@ -1063,9 +1169,16 @@ function renderFinishModal(job, grill) {
   const repos = (job.target_repos || []).length
     ? job.target_repos.map((r) => `<li><strong>${esc(r.name)}</strong> <span class="kbd-hint">${esc(r.base_branch || 'main')}</span></li>`).join('')
     : '<li>Current repository</li>'
+  const isSmallFeature = job.ceremony?.level === 'small_feature'
+  const finishTitle = isSmallFeature ? 'Finish Grill → Build (TDD)' : 'Finish Grill → Generate Spec'
+  const confirmLabel = isSmallFeature ? 'Confirm &amp; Start Build (TDD)' : 'Confirm &amp; Generate Spec'
+  const cerHtml = ceremonyBadgeHtml(job)
   modal.innerHTML = `
     <div class="modal-card">
-      <h3 id="finish-modal-title">Finish Grill → Generate Spec</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+        <h3 id="finish-modal-title" style="margin:0">${finishTitle}</h3>
+        ${cerHtml}
+      </div>
       <div class="modal-sec">
         <div class="modal-sec-title">Decisions (${decided.length})</div>
         ${decided.length ? `<ul class="modal-list">${decided.join('')}</ul>` : '<p class="q-body">No decisions settled yet.</p>'}
@@ -1082,7 +1195,7 @@ function renderFinishModal(job, grill) {
       </div>
       <div class="modal-actions">
         <button type="button" class="btn" data-act-finish-cancel>Cancel</button>
-        <button type="button" class="btn primary" data-act-finish-confirm>Confirm &amp; Generate Spec</button>
+        <button type="button" class="btn primary" data-act-finish-confirm>${confirmLabel}</button>
       </div>
     </div>`
   modal.style.display = 'flex'
@@ -1237,13 +1350,20 @@ function links(job) {
 
 function card(job, rounds) {
   const live = LIVE.has(job.stage)
-  const human = job.stage === 'needs-human'
+  const human = job.stage === 'needs-human' || job.stage === 'phase-check'
   const done = job.stage === 'merged' || job.stage === 'rejected'
   const [num, ...slug] = job.id.split('-')
-  const flag = human ? '<span class="flag">your call</span>'
+  const phases = Array.isArray(job.phases) ? job.phases : []
+  const phaseLabel = job.stage === 'phase-check' && phases.length
+    ? `phase ${Math.min(Number(job.current_phase || 1), phases.length)}/${phases.length}`
+    : ''
+  const flag = job.stage === 'phase-check' ? `<span class="flag">${esc(phaseLabel || 'verify phase')}</span>`
+    : job.stage === 'needs-human' ? '<span class="flag">your call</span>'
     : job.stage === 'grill' ? `<span class="flag wait">grill${job.grill_summary?.open ? ` (${job.grill_summary.open})` : ''}</span>`
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
     : job.stage === 'rejected' ? '<span class="flag wait">rejected</span>' : ''
+  const cerBadge = ceremonyBadgeHtml(job)
+  const stageTrack = ceremonyStageTrackHtml(job)
   const risk = job.intake?.risk
   const complexity = job.intake?.complexity
   const meta = [
@@ -1265,14 +1385,16 @@ function card(job, rounds) {
       <div class="card-top">
         ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
         <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
+        ${cerBadge}
         ${flag}
       </div>
       <p class="feature">${esc(job.title)}</p>
+      ${stageTrack}
       <div class="links">${links(job)}</div>
       ${routeBadge}
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>` : ''}
+      ${human ? `<div class="hint">${job.stage === 'phase-check' ? 'Verify phase in Deliberation to continue' : (job.pr ? `merge PR #${job.pr} to approve<br>` : '') + 'or give feedback: /factory &lt;anything&gt;'}</div>` : ''}
     </article>`
 }
 
@@ -1554,6 +1676,7 @@ function renderDelibActions(job, grill, qs) {
   const unstagedHtml = unstaged.length ? `<span class="unstaged-warn">Unstaged text: ${esc(unstaged.join(', '))}</span>` : ''
   actionsBar.style.display = 'flex'
   if (job.stage === 'grill') {
+    const finishLabel = job.ceremony?.level === 'small_feature' ? 'Finish Grill → Build (TDD)' : 'Finish Grill → Spec'
     actionsBar.innerHTML = `
       <div class="footer-left">
         <button class="btn" data-act-skip ${working ? 'disabled' : ''}>Skip to Spec</button>
@@ -1563,7 +1686,25 @@ function renderDelibActions(job, grill, qs) {
       </div>
       <div class="footer-right">
         <button class="btn primary" data-act-send ${working || !batchCount ? 'disabled' : ''}>Send ${batchCount} to Agent (⌘↩)</button>
-        <button class="btn ${allSettled ? 'ready' : ''}" data-act-finish ${working ? 'disabled' : ''}>Finish Grill → Spec</button>
+        <button class="btn ${allSettled ? 'ready' : ''}" data-act-finish ${working ? 'disabled' : ''}>${finishLabel}</button>
+      </div>`
+  } else if (job.stage === 'phase-check') {
+    const phases = Array.isArray(job.phases) ? job.phases : []
+    const curPhase = Number(job.current_phase || 1)
+    const nextPhase = curPhase + 1
+    const continueLabel = nextPhase <= phases.length
+      ? `Verify &amp; Continue to Phase ${nextPhase}`
+      : 'Verify &amp; Continue to Review'
+    actionsBar.innerHTML = `
+      <div class="footer-left">
+        <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Reject</button>
+        <span class="footer-sep" aria-hidden="true"></span>
+        <span class="staged-summary">Phase ${curPhase}${phases.length ? ` of ${phases.length}` : ''} passed gate — review before continuing.</span>
+      </div>
+      <div class="footer-right">
+        <input class="t-in" id="delib-phase-feedback-in" placeholder="Request changes on Phase ${curPhase}…" style="max-width:250px">
+        <button class="btn" data-act-feedback data-feedback-id="delib-phase-feedback-in" ${working ? 'disabled' : ''}>Request changes</button>
+        <button class="btn ready" data-act-continue-phase ${working ? 'disabled' : ''}>${continueLabel}</button>
       </div>`
   } else if (job.stage === 'needs-human') {
     actionsBar.innerHTML = `
@@ -1843,6 +1984,66 @@ async function renderDelibSide(job, grill) {
   $('delib-side-docs').innerHTML = `<div class="doc-pills">${pills}</div>${docHtml}`
 }
 
+async function renderPhaseCheckView(job) {
+  const phases = Array.isArray(job.phases) && job.phases.length
+    ? job.phases
+    : [{ id: 1, title: 'Implementation', status: 'awaiting-check', commit: null, gate: job.gate || 'PASS' }]
+  const curPhase = Number(job.current_phase || 1)
+  const stepperHtml = phases.map((p) => {
+    const isCur = Number(p.id) === curPhase
+    const st = p.status || (Number(p.id) < curPhase ? 'verified' : isCur ? 'awaiting-check' : 'pending')
+    const icon = st === 'verified' ? '✓' : st === 'awaiting-check' ? '●' : '○'
+    const label = st === 'awaiting-check' ? `Phase ${p.id} (Verify)` : `Phase ${p.id}`
+    const metaBits = []
+    if (p.commit) metaBits.push(`commit ${String(p.commit).slice(0, 7)}`)
+    if (p.gate) metaBits.push(`gate: ${p.gate}`)
+    return `<div class="phase-step ${esc(st)}">
+      <div class="ps-head"><span>${icon} ${esc(label)}</span><span>${esc(st)}</span></div>
+      <div class="ps-title">${esc(p.title)}</div>
+      ${metaBits.length ? `<div class="ps-meta">${esc(metaBits.join(' · '))}</div>` : ''}
+    </div>`
+  }).join('')
+
+  let buildSummaryHtml = '<p class="q-body">No build.md summary yet.</p>'
+  try {
+    const url = useApi ? apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/report/build.md`) : `jobs/${job.id}/build.md`
+    buildSummaryHtml = `<div class="md">${markdown(await fetchText(url))}</div>`
+  } catch {}
+
+  const checksFile = job.round ? `round-${job.round}/checks.md` : 'checks.md'
+  $('delib-qrail').innerHTML = phases.map((p) => {
+    const st = p.status || 'pending'
+    const markCls = st === 'verified' ? 'answered' : st === 'awaiting-check' ? 'staged' : 'open'
+    const markTxt = st === 'verified' ? '✓' : st === 'awaiting-check' ? '● verify' : '○'
+    return `<div class="q-item ${Number(p.id) === curPhase ? 'selected' : ''}">
+      <span class="qid">P${esc(p.id)}</span>
+      <span class="qt">${esc(p.title)}</span>
+      <span class="mark ${markCls}">${markTxt}</span>
+    </div>`
+  }).join('')
+
+  $('delib-cards').innerHTML = `
+    <div class="g-card">
+      <div class="g-crumb">
+        <span>Phase ${esc(curPhase)} of ${esc(phases.length)}</span>
+        <span class="crumb-status staged">phase-check</span>
+      </div>
+      <div class="g-title-row">
+        <h2>Verify Phase ${esc(curPhase)} before continuing</h2>
+        <div class="g-title-actions">
+          <button type="button" class="btn" data-open-doc="plan.md">View plan.md</button>
+          <button type="button" class="btn" data-open-doc="${esc(checksFile)}">View checks.md</button>
+          <button type="button" class="btn" data-open-terminal>Open Terminal</button>
+        </div>
+      </div>
+      <div class="phase-stepper">${stepperHtml}</div>
+      <div class="phase-card">
+        <div class="kbd-hint" style="text-transform:uppercase;margin-bottom:8px">Build summary (build.md)</div>
+        ${buildSummaryHtml}
+      </div>
+    </div>`
+}
+
 async function refreshDeliberation() {
   const inboxJobs = inboxFilter === 'all' ? [...jobs] : jobs.filter((j) => DELIB_STAGES.has(j.stage))
   if (!selectedDelibJobId || !inboxJobs.some((j) => j.id === selectedDelibJobId)) {
@@ -1855,27 +2056,43 @@ async function refreshDeliberation() {
     const repoName = j.target_repos?.[0]?.name || ''
     const rel = relativeTime(j.updated || j.started)
     const subParts = [repoName, rel].filter(Boolean).join(' · ')
+    const phases = Array.isArray(j.phases) ? j.phases : []
+    const rightMeta = j.stage === 'phase-check' && phases.length
+      ? `phase ${Math.min(Number(j.current_phase || 1), phases.length)}/${phases.length}`
+      : (j.grill_summary?.open ? `${j.grill_summary.open} open` : '')
+    const cerBadge = ceremonyBadgeHtml(j)
     return `<button class="inbox-item ${j.id === selectedDelibJobId ? 'on' : ''}" data-delib-job="${esc(j.id)}">
-      <div class="inbox-meta"><span>${esc(jobRef(j))} · ${esc(j.stage)}</span><span>${j.grill_summary?.open ? `${j.grill_summary.open} open` : ''}</span></div>
+      <div class="inbox-meta"><span>${esc(jobRef(j))} · ${esc(j.stage)}</span><span>${esc(rightMeta)}</span></div>
       <div class="inbox-title">${esc(j.title)}</div>
-      ${subParts ? `<div class="inbox-sub">${esc(subParts)}</div>` : ''}
+      <div class="inbox-sub" style="display:flex;align-items:center;gap:6px;margin-top:4px">${cerBadge}${subParts ? `<span>${esc(subParts)}</span>` : ''}</div>
     </button>`
   }).join('') || '<p class="q-body" style="padding:8px">No tasks waiting for deliberation. Use <strong>+ Start Grill</strong> to begin one.</p>'
 
   const job = inboxJobs.find((j) => j.id === selectedDelibJobId)
   if (!job) {
     $('delib-job-title').textContent = 'No tasks in Deliberation'
+    $('delib-job-ceremony').innerHTML = ''
     $('delib-job-links').innerHTML = ''
-    $('delib-cards').innerHTML = '<p class="q-body">Tasks in <code>grill</code>, <code>needs-info</code>, or <code>needs-human</code> will appear here.</p>'
+    $('delib-cards').innerHTML = '<p class="q-body">Tasks in <code>grill</code>, <code>needs-info</code>, <code>phase-check</code>, or <code>needs-human</code> will appear here.</p>'
     $('delib-actions').style.display = 'none'
     $('delib-side-visual').innerHTML = '<p class="q-body">Select a task.</p>'
     $('delib-side-docs').innerHTML = '<p class="q-body">Select a task.</p>'
     if ($('badge-visual')) $('badge-visual').style.display = 'none'
     if ($('badge-docs')) $('badge-docs').style.display = 'none'
+    if ($('badge-terminal')) $('badge-terminal').style.display = 'none'
     return
   }
 
   $('delib-job-title').textContent = `${jobRef(job)} ${job.title}`
+  const cerLevel = job.ceremony?.level || ''
+  if (useApi && EARLY_CEREMONY_STAGES.has(job.stage)) {
+    $('delib-job-ceremony').innerHTML = `
+      <select class="cer-select ${esc(cerLevel)}" data-ceremony-override="${esc(job.id)}" title="Override ceremony level">
+        ${Object.entries(CEREMONY_META).map(([k, v]) => `<option value="${esc(k)}" ${cerLevel === k ? 'selected' : ''}>${esc(v.full)}</option>`).join('')}
+      </select>`
+  } else {
+    $('delib-job-ceremony').innerHTML = ceremonyBadgeHtml(job)
+  }
   $('delib-job-links').innerHTML = links(job)
   if (useApi) {
     try {
@@ -1883,7 +2100,12 @@ async function refreshDeliberation() {
       if (res.ok) delibGrill = await res.json()
     } catch {}
   }
-  renderDelibCards(job, delibGrill)
+  if (job.stage === 'phase-check') {
+    await renderPhaseCheckView(job)
+    renderDelibActions(job, delibGrill, [])
+  } else {
+    renderDelibCards(job, delibGrill)
+  }
   await renderDelibSide(job, delibGrill)
   await pollTerminal(job.id)
 }
@@ -2580,15 +2802,17 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('#btn-submit-start')) {
     const title = $('start-title').value.trim()
     const body = $('start-body').value.trim()
+    const ceremony = $('start-ceremony')?.value || 'auto'
     if (!title) return
     const res = await fetch(apiUrl('/api/jobs/start'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, body, labels: ['factory', 'factory:grill'] }),
+      body: JSON.stringify({ title, body, ceremony, labels: ['factory', 'factory:grill'] }),
     })
     if (res.ok) {
       $('start-title').value = ''
       $('start-body').value = ''
+      if ($('start-ceremony')) $('start-ceremony').value = 'auto'
       $('start-status').textContent = 'Task queued (factory:grill).'
       setTimeout(() => { $('start-grill-form').style.display = 'none'; $('start-status').textContent = '' }, 1200)
       return poll()
@@ -2683,6 +2907,19 @@ document.addEventListener('click', async (e) => {
     closeFinishModal()
     return shipBatchSend(targetJobId, [{ type: 'finish' }])
   }
+  const openDocEl = e.target.closest('[data-open-doc]')
+  if (openDocEl) {
+    selectedDelibDoc = openDocEl.dataset.openDoc
+    setSideTab('docs')
+    return refreshDeliberation()
+  }
+  if (e.target.closest('[data-open-terminal]')) {
+    return setSideTab('terminal')
+  }
+  if (targetJobId && e.target.closest('[data-act-continue-phase]')) {
+    await postEvents(targetJobId, [{ type: 'continue-phase' }])
+    return poll()
+  }
   if (targetJobId && e.target.closest('[data-act-skip]')) { await postEvents(targetJobId, [{ type: 'skip' }]); return poll() }
   if (targetJobId && e.target.closest('[data-act-approve]')) { await postEvents(targetJobId, [{ type: 'approve' }]); return poll() }
   const fbEl = e.target.closest('[data-act-feedback]')
@@ -2719,6 +2956,16 @@ document.addEventListener('click', async (e) => {
   }
   if (e.target.closest('[data-close]')) closeDrawer()
 })
+document.addEventListener('change', async (e) => {
+  const cerEl = e.target.closest('[data-ceremony-override]')
+  if (cerEl && useApi) {
+    const jobId = cerEl.dataset.ceremonyOverride
+    const level = cerEl.value
+    await postEvents(jobId, [{ type: 'ceremony', level }])
+    return poll()
+  }
+})
+
 document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape') {
     if (rejectModalJobId) return closeRejectModal()

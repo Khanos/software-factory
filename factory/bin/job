@@ -4,9 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { getCeremonyPolicy, normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import {
   DecisionSchemaError,
   extractDecisionsBlock,
+  extractPlanPhases,
   loadGrillState,
   mergeDecisionsIntoGrill,
   renderDesignMd,
@@ -36,19 +38,20 @@ export const MARKER = "<!-- factory -->";
 export const ANSWER_MARKER = "<!-- factory-answer -->";
 
 export const TRANSITIONS = {
-  intake: new Set(["needs-info", "rejected", "grill", "spec"]),
+  intake: new Set(["needs-info", "rejected", "grill", "spec", "build"]),
   "needs-info": new Set(["intake", "rejected"]),
-  grill: new Set(["spec", "rejected"]),
+  grill: new Set(["spec", "build", "rejected"]),
   spec: new Set(["build"]),
   build: new Set(["gate", "needs-human"]),
-  gate: new Set(["review", "build", "needs-human"]),
+  gate: new Set(["review", "build", "needs-human", "phase-check", "pr-ready"]),
+  "phase-check": new Set(["build", "review", "needs-human", "rejected"]),
   review: new Set(["approve", "build", "needs-human"]),
   approve: new Set(["pr-ready", "merging", "needs-human"]),
   merging: new Set(["needs-human"]),
   "needs-human": new Set(["build", "pr-ready", "merging", "rejected"]),
 };
 export const TERMINAL = new Set(["pr-ready", "merged", "rejected"]);
-export const WAITING = new Set(["needs-info", "grill", "needs-human"]);
+export const WAITING = new Set(["needs-info", "grill", "phase-check", "needs-human"]);
 
 export class Refused extends Error {
   constructor(message) {
@@ -213,6 +216,7 @@ export function syncJob(job, { jobsDir = null } = {}) {
       complexity: h.COMPLEXITY || risk,
       risk,
       surfaces: (h.SURFACES || "").split(",").map((s) => s.trim()).filter((s) => s && s !== "none"),
+      ceremony: normalizeCeremonyLevel(h.CEREMONY),
     };
   }
   if (job.round) {
@@ -306,7 +310,7 @@ export function ensureWorktrees(job, { jobsDir = null, gitFn = null } = {}) {
   }
 }
 
-export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), jobsDir = null } = {}) {
+export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), jobsDir = null, ceremony = null } = {}) {
   const dir = getJobsDir(jobsDir);
   const cleanTitle = (title || "").trim() || (text.trim().split("\n")[0] || "On-demand task").slice(0, 72);
   fs.mkdirSync(dir, { recursive: true });
@@ -321,6 +325,8 @@ export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), 
   fs.mkdirSync(d, { recursive: true });
   const targetRepos = discoverTargetRepos({ repoArgs, cwd, defaultBase: BASE });
   const primaryWt = targetRepos.length ? jobWorktreePath(d, targetRepos[0].name) : null;
+  const ceremonyLevel = ceremony ? normalizeCeremonyLevel(ceremony) : null;
+  if (ceremony && !ceremonyLevel) die(`invalid ceremony level: ${ceremony}`);
   const job = {
     id: jobId,
     issue: null,
@@ -337,6 +343,7 @@ export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), 
     round: 0,
     round_limit: CONFIG.max_rounds || 3,
     events_handled: 0,
+    ceremony: ceremonyLevel ? { level: ceremonyLevel, source: "cli", locked: true } : null,
     intake: null,
     agents: null,
     routing: { stages: {}, total_attempts: 0, total_fallbacks: 0 },
@@ -375,10 +382,16 @@ export function advanceJob(job, stage, { jobsDir = null, ensureWorktreeFn = ensu
       labelFn("issue", job.issue, { remove: [LABELS.queue, wLabel].filter(Boolean).join(",") });
     }
   } else if (old === "intake") {
-    const want = { "needs-info": "NEEDS-INFO", rejected: "REJECT", grill: "ACCEPT", spec: "ACCEPT" }[stage];
+    const want = { "needs-info": "NEEDS-INFO", rejected: "REJECT", grill: "ACCEPT", spec: "ACCEPT", build: "ACCEPT" }[stage];
     requireCond(decision === want, `intake.md says DECISION: ${decision}, not ${want}`);
-    if (stage === "grill" || stage === "spec") requireCond(Boolean(job.agents), `route the job first: factory/bin/route ${job.id}`);
-    if (stage === "spec") ensureWorktreeFn(job, { jobsDir });
+    if (stage === "grill" || stage === "spec" || stage === "build") requireCond(Boolean(job.agents), `route the job first: factory/bin/route ${job.id}`);
+    if (stage === "spec" || stage === "build") ensureWorktreeFn(job, { jobsDir });
+    if (stage === "build") {
+      job.round = Number(job.round || 0) + 1;
+      fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
+      job.gate = null;
+      job.reviews = {};
+    }
     if (job.issue) {
       const body = stripDecisionsBlock(fs.readFileSync(intakePath, "utf-8").split("\n\n").slice(1).join("\n\n").trim());
       commentFn("issue", job.issue, `### Factory intake: ${decision}\n\n${body}`);
@@ -386,12 +399,19 @@ export function advanceJob(job, stage, { jobsDir = null, ensureWorktreeFn = ensu
       else if (stage === "grill" && LABELS.grill) labelFn("issue", job.issue, { add: LABELS.grill });
       else if (stage === "rejected" && LABELS.queue) labelFn("issue", job.issue, { remove: LABELS.queue });
     }
-  } else if (old === "grill" && stage === "spec") {
+  } else if (old === "grill" && (stage === "spec" || stage === "build")) {
     requireCond(Boolean(job.agents), `route the job first: factory/bin/route ${job.id}`);
     ensureWorktreeFn(job, { jobsDir });
+    if (stage === "build") {
+      job.round = Number(job.round || 0) + 1;
+      fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
+      job.gate = null;
+      job.reviews = {};
+    }
     if (job.issue && LABELS.grill) labelFn("issue", job.issue, { remove: LABELS.grill });
   } else if (old === "spec") {
     requireCond(fs.existsSync(path.join(d, "spec.md")), "spec.md doesn't exist");
+    ensureWorktreeFn(job, { jobsDir });
     job.round = Number(job.round || 0) + 1;
     fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
     job.gate = null;
@@ -405,13 +425,42 @@ export function advanceJob(job, stage, { jobsDir = null, ensureWorktreeFn = ensu
     if (stage === "review") {
       requireCond(h.GATE === "PASS", "the gate didn't pass");
       job.reviews = Object.fromEntries(Object.keys(job.agents?.reviewers || {}).map((r) => [r, "pending"]));
+    } else if (stage === "phase-check") {
+      requireCond(h.GATE === "PASS", "the gate didn't pass");
+      const phases = Array.isArray(job.phases) ? job.phases : [];
+      const curIdx = Math.max(0, Number(job.current_phase || 1) - 1);
+      if (phases[curIdx]) {
+        phases[curIdx].status = "awaiting-check";
+        phases[curIdx].gate = "PASS";
+        if (h.COMMIT) phases[curIdx].commit = h.COMMIT;
+      }
+    } else if (stage === "pr-ready") {
+      requireCond(h.GATE === "PASS", "the gate didn't pass");
     } else if (stage === "build") {
-      requireCond(h.GATE === "FAIL", "the gate passed");
+      const phases = Array.isArray(job.phases) ? job.phases : [];
+      const curPhase = Number(job.current_phase || 1);
+      const canAutoAdvancePhase = h.GATE === "PASS" && phases.length > 1 && curPhase < phases.length;
+      requireCond(h.GATE === "FAIL" || canAutoAdvancePhase, "the gate passed");
+      if (canAutoAdvancePhase) {
+        if (phases[curPhase - 1]) {
+          phases[curPhase - 1].status = "verified";
+          phases[curPhase - 1].gate = "PASS";
+          if (h.COMMIT) phases[curPhase - 1].commit = h.COMMIT;
+        }
+        job.current_phase = curPhase + 1;
+      }
       job.round += 1;
       fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
       job.gate = null;
       job.reviews = {};
     }
+  } else if (old === "phase-check" && stage === "build") {
+    job.round = Number(job.round || 0) + 1;
+    fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
+    job.gate = null;
+    job.reviews = {};
+  } else if (old === "phase-check" && stage === "review") {
+    job.reviews = Object.fromEntries(Object.keys(job.agents?.reviewers || {}).map((r) => [r, "pending"]));
   } else if (old === "review" && stage === "build") {
     job.round += 1;
     fs.mkdirSync(path.join(d, `round-${job.round}`), { recursive: true });
@@ -452,7 +501,28 @@ export function finishGrill(job, { skipped = false, jobsDir = null, ensureWorktr
     const summary = section(path.join(d, "grill-decisions.md"), "Summary") || "- Grill completed.";
     commentFn("issue", job.issue, `### Factory: Grill decisions\n\n${summary}`);
   }
-  return advanceJob(job, "spec", { jobsDir, ensureWorktreeFn, commentFn, labelFn });
+  const policy = getCeremonyPolicy(CONFIG, job);
+  const nextStage = !policy.legacy && policy.skip_spec ? "build" : "spec";
+  return advanceJob(job, nextStage, { jobsDir, ensureWorktreeFn, commentFn, labelFn });
+}
+
+export function setJobPhases(job, planMd) {
+  const phases = extractPlanPhases(planMd);
+  job.phases = phases;
+  job.current_phase = 1;
+  return job;
+}
+
+export function continuePhase(job, { jobsDir = null, ensureWorktreeFn = ensureWorktrees, commentFn = comment, labelFn = label } = {}) {
+  requireCond(job.stage === "phase-check", `${job.id} is in ${job.stage}, not phase-check`);
+  const phases = Array.isArray(job.phases) ? job.phases : [];
+  const curPhase = Number(job.current_phase || 1);
+  if (phases[curPhase - 1]) phases[curPhase - 1].status = "verified";
+  if (curPhase < phases.length) {
+    job.current_phase = curPhase + 1;
+    return advanceJob(job, "build", { jobsDir, ensureWorktreeFn, commentFn, labelFn });
+  }
+  return advanceJob(job, "review", { jobsDir, ensureWorktreeFn, commentFn, labelFn });
 }
 
 export function openPrsForJob(job, { jobsDir = null, gitFn = null, ghFn = null } = {}) {
@@ -559,12 +629,14 @@ async function main(argv) {
   try {
     if (cmd === "create-task") {
       let title = "";
+      let ceremony = null;
       const repoArgs = [];
       for (let i = 0; i < args.length; i++) {
         if (args[i] === "--title" && args[i + 1] !== undefined) title = args[++i];
         else if (args[i] === "--repo" && args[i + 1] !== undefined) repoArgs.push(args[++i]);
+        else if (args[i] === "--ceremony" && args[i + 1] !== undefined) ceremony = args[++i];
       }
-      const job = createTask(title, readStdin(), { repoArgs: repoArgs.length ? repoArgs : null });
+      const job = createTask(title, readStdin(), { repoArgs: repoArgs.length ? repoArgs : null, ceremony });
       console.log(job.id);
     } else if (cmd === "advance" && args.length === 2) {
       const job = advanceJob(syncJob(resolveJob(args[0])), args[1]);
@@ -582,7 +654,9 @@ async function main(argv) {
       await runRetroIfNeeded(job);
     } else if (cmd === "feedback" && args.length === 1) {
       const job = resolveJob(args[0]);
-      if (job.stage !== "needs-human") die(`${job.id} is in ${job.stage}, not needs-human`);
+      if (job.stage !== "needs-human" && job.stage !== "phase-check") {
+        die(`${job.id} is in ${job.stage}, not needs-human or phase-check`);
+      }
       const text = readStdin().trim();
       if (!text) die("no feedback on stdin");
       const d = path.join(getJobsDir(), job.id);
@@ -591,6 +665,17 @@ async function main(argv) {
       if (job.pr || job.issue) commentAnswer(job.pr ? "pr" : "issue", job.pr || job.issue, `### Dashboard feedback ${k}\n\n${text}`);
       saveJob(advanceJob(syncJob(job), "build"));
       console.log(`${job.id}: feedback-${k}.md, round ${job.round}`);
+    } else if (cmd === "set-phases" && args.length === 1) {
+      const job = syncJob(resolveJob(args[0]));
+      const planPath = path.join(getJobsDir(), job.id, "plan.md");
+      const planMd = fs.existsSync(planPath) ? fs.readFileSync(planPath, "utf-8") : "";
+      setJobPhases(job, planMd);
+      saveJob(job);
+      console.log(`${job.id}: ${job.phases.length} phase(s)`);
+    } else if (cmd === "continue-phase" && args.length === 1) {
+      const job = continuePhase(syncJob(resolveJob(args[0])));
+      saveJob(syncJob(job));
+      console.log(`${job.id}: ${job.stage} (phase ${job.current_phase || 1}, round ${job.round})`);
     } else if (cmd === "answer" && args.length === 1) {
       const job = resolveJob(args[0]);
       if (job.stage !== "needs-info") die(`${job.id} is in ${job.stage}, not needs-info`);
@@ -614,6 +699,19 @@ async function main(argv) {
       }
       job.agents = JSON.parse(args[1]);
       saveJob(job);
+    } else if (cmd === "ceremony" && (args.length === 2 || args.length === 3)) {
+      const job = syncJob(resolveJob(args[0]));
+      const level = normalizeCeremonyLevel(args[1]);
+      if (!level) die(`invalid ceremony level: ${args[1]}`);
+      const source = args[2] === "--auto" ? "auto" : args[2] === "--dashboard" ? "dashboard" : "cli";
+      const locked = source !== "auto";
+      job.ceremony = { level, source, locked };
+      if (level === "high_stakes" && job.agents?.reviewers) {
+        job.agents.reviewers.code = "frontier";
+        job.agents.reviewers.security = "frontier";
+      }
+      saveJob(job);
+      console.log(`${job.id}: ceremony=${level} (${source})`);
     } else if (cmd === "sync" && args.length === 1) {
       const job = syncJob(resolveJob(args[0]));
       saveJob(job);

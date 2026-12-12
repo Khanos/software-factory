@@ -36,6 +36,9 @@ You never edit code or any file; output the complete Markdown report for
 - **Abuse**: public endpoints that can be spammed without a rate limit.
 - **Secrets**: keys, credentials or `.env` values in commits.
 - **Dependencies**: new packages, and whether they are needed and maintained.
+- **Doubt-Driven Hardening (`high_stakes` ceremony)**: challenge implicit trust
+  assumptions, race conditions (TOCTOU/double-spend), silent auth fallbacks,
+  backward compatibility with persisted data, and expanded attack surfaces.
 
 ## Output format (`review-security.md`)
 

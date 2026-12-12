@@ -48,6 +48,11 @@ For ACCEPT, rate:
 - **Surfaces**: `ui` if a user will see the change on a page or screen,
   `security` if it touches auth, permissions, user input reaching queries,
   shells or HTML, secrets, or payments. Both, or `none`.
+- **Ceremony** *(optional)*: `small_tweak` (1–2 file surgical tweak, low risk),
+  `small_feature` (focused feature best built with short Grill + TDD),
+  `big_or_fuzzy` (multi-phase feature needing full Spec + Plan), or
+  `high_stakes` (production/security/irreversible changes; always enforced when
+  `RISK: high` or `SURFACES` includes `security`).
 
 ## Output format (`intake.md`)
 
@@ -57,6 +62,7 @@ COMPLEXITY: low | medium | high
 RISK: low | medium | high
 SURFACES: ui, security | ui | security | none
 RESCOPED: yes | no
+CEREMONY: small_tweak | small_feature | big_or_fuzzy | high_stakes (optional)
 
 ## Summary
 - 3 to 5 short bullets: what happened in this step and why

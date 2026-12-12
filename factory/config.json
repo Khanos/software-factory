@@ -141,6 +141,47 @@
     "ui": { "ux": "standard", "ui": "fast" },
     "security": { "security": "frontier" }
   },
+  "ceremonies": {
+    "small_tweak": {
+      "label": "Small Tweak",
+      "grill": false,
+      "skip_spec": true,
+      "skip_review": true,
+      "tdd": false,
+      "phases": false,
+      "doubt_driven": false
+    },
+    "small_feature": {
+      "label": "Small Feature",
+      "grill": true,
+      "skip_spec": true,
+      "skip_review": false,
+      "tdd": true,
+      "phases": false,
+      "doubt_driven": false
+    },
+    "big_or_fuzzy": {
+      "label": "Big or Fuzzy",
+      "grill": true,
+      "skip_spec": false,
+      "skip_review": false,
+      "tdd": false,
+      "phases": true,
+      "pause_between_phases": true,
+      "doubt_driven": false
+    },
+    "high_stakes": {
+      "label": "High Stakes",
+      "grill": true,
+      "skip_spec": false,
+      "skip_review": false,
+      "tdd": false,
+      "phases": false,
+      "doubt_driven": true,
+      "force_security_reviewer": true,
+      "force_frontier_approver": true
+    }
+  },
   "protected_paths": [
     "factory/checks.sh",
     "factory/index.sh",

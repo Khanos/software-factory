@@ -46,7 +46,7 @@ export function resolveStage(
   config,
   availability,
   role,
-  { complexity = null, risk = null, roundNum = 1, profile = "balanced", unhealthy = null } = {},
+  { complexity = null, risk = null, roundNum = 1, profile = "balanced", unhealthy = null, minTier = null } = {},
 ) {
   if (!["balanced", "fast", "quality"].includes(profile)) {
     throw new RoutingError(`unknown routing profile ${JSON.stringify(profile)}`);
@@ -89,6 +89,9 @@ export function resolveStage(
     escalated = newTier !== tier || newEffort !== effort;
     tier = newTier;
     effort = newEffort;
+  }
+  if (minTier && TIER_ORDER.includes(minTier) && TIER_ORDER.indexOf(tier) < TIER_ORDER.indexOf(minTier)) {
+    tier = minTier;
   }
 
   const unhealthySet = unhealthy || new Set();

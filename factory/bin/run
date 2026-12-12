@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { getCeremonyPolicy, normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { ensureRepoContext, ensureReposContext } from "../lib/context.mjs";
 import { extractArtifactBlock, shouldGrill } from "../lib/decisions.mjs";
 import {
@@ -208,7 +209,13 @@ async function runJob(jobId, availability, profile, unhealthy) {
       if (decision === "DECISION: ACCEPT") {
         console.log(factory("route", jobId).stdout.trim());
         const refreshed = loadJob(jobId);
-        if (refreshed.issue == null || shouldGrill(refreshed, { grillLabel: CONFIG.labels?.grill || "factory:grill" })) {
+        const policy = getCeremonyPolicy(CONFIG, refreshed);
+        const wantsGrill = !policy.legacy
+          ? Boolean(policy.grill)
+          : (refreshed.issue == null || shouldGrill(refreshed, { grillLabel: CONFIG.labels?.grill || "factory:grill" }));
+        if (!policy.legacy && !wantsGrill && policy.skip_spec) {
+          advance(refreshed, "build");
+        } else if (wantsGrill) {
           advance(refreshed, "grill");
           const gp = path.join(folder, "grill.md");
           if (!fs.existsSync(gp)) {
@@ -219,8 +226,9 @@ async function runJob(jobId, availability, profile, unhealthy) {
           }
           factory("job", "sync", jobId);
           return;
+        } else {
+          advance(refreshed, "spec");
         }
-        advance(refreshed, "spec");
       } else {
         advance(job, decision === "DECISION: NEEDS-INFO" ? "needs-info" : "rejected");
       }
@@ -230,7 +238,12 @@ async function runJob(jobId, availability, profile, unhealthy) {
         const specReport = await runStage(job, folder, "spec-writer", "spec.md", availability, profile, unhealthy);
         atomicWriteText(p, specReport);
         const plan = extractArtifactBlock(specReport, "plan");
-        if (plan) atomicWriteText(path.join(folder, "plan.md"), plan);
+        if (plan) {
+          atomicWriteText(path.join(folder, "plan.md"), plan);
+          if (getCeremonyPolicy(CONFIG, job).phases) {
+            factory("job", "set-phases", jobId);
+          }
+        }
         for (const r of job.target_repos || []) {
           const rspec = extractArtifactBlock(specReport, `spec:${r.name}`);
           const rplan = extractArtifactBlock(specReport, `plan:${r.name}`);
@@ -256,9 +269,27 @@ async function runJob(jobId, availability, profile, unhealthy) {
     } else if (stage === "gate") {
       const res = factory("gate", jobId, { check: false });
       if (res.stdout.trim()) console.log(res.stdout.trim());
-      if (res.status === 0) advance(job, "review");
-      else if (res.status === 1) advance(job, job.round >= job.round_limit ? "needs-human" : "build");
-      else throw new FactoryError(res.stderr.trim() || "gate failed");
+      if (res.status === 0) {
+        const cur = loadJob(jobId);
+        const policy = getCeremonyPolicy(CONFIG, cur);
+        const hasMorePhases = policy.phases && Array.isArray(cur.phases) && cur.phases.length > 1 && Number(cur.current_phase || 1) < cur.phases.length;
+        if (hasMorePhases) {
+          if (policy.pause_between_phases !== false) {
+            advance(cur, "phase-check");
+            return;
+          }
+          advance(cur, "build");
+        } else if (!policy.legacy && policy.skip_review) {
+          console.log(factory("job", "open-prs", jobId).stdout.trim());
+          return;
+        } else {
+          advance(cur, "review");
+        }
+      } else if (res.status === 1) {
+        advance(job, job.round >= job.round_limit ? "needs-human" : "build");
+      } else {
+        throw new FactoryError(res.stderr.trim() || "gate failed");
+      }
     } else if (stage === "review") {
       const rd = path.join(folder, `round-${job.round}`);
       const reviewers = Object.keys(job.agents?.reviewers || {});
@@ -319,9 +350,14 @@ async function drainAllEvents(availability, profile, unhealthy, { asyncVisual = 
   return drained;
 }
 
-async function startTask({ title, text, repoArgs, profile, openBrowserFlag = true, port = 5190 }) {
+async function startTask({ title, text, repoArgs, profile, ceremony = null, openBrowserFlag = true, port = 5190 }) {
   const createArgs = ["job", "create-task"];
   if (title) createArgs.push("--title", title);
+  if (ceremony) {
+    const norm = normalizeCeremonyLevel(ceremony);
+    if (!norm) throw new FactoryError(`invalid --ceremony value: ${ceremony}`);
+    createArgs.push("--ceremony", norm);
+  }
   for (const r of repoArgs || []) createArgs.push("--repo", r);
   const jobId = factory(...createArgs, { cwd: CALLER_CWD, stdin: text }).stdout.trim();
   const job = loadJob(jobId);
@@ -369,7 +405,7 @@ function parseFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--repo" && argv[i + 1]) flags.repo.push(argv[++i]);
-    else if (["--title", "--text", "--file", "--profile", "--port"].includes(a) && argv[i + 1] !== undefined) {
+    else if (["--title", "--text", "--file", "--profile", "--port", "--ceremony"].includes(a) && argv[i + 1] !== undefined) {
       flags[a.slice(2)] = argv[++i];
     } else if (a.startsWith("--")) {
       flags[a.slice(2)] = true;
@@ -420,6 +456,7 @@ async function main(argv) {
       text,
       repoArgs: flags.repo.length ? flags.repo : null,
       profile,
+      ceremony: flags.ceremony || null,
       openBrowserFlag: !flags["no-open"],
       port: Number(flags.port || 5190),
     });
@@ -430,8 +467,10 @@ async function main(argv) {
     if (flags.dashboard) await ensureDashboardRunning(Number(flags.port || 5190));
     const runOnce = async (asyncVisual) => {
       const reqRes = drainGlobalRequests(JOBS, {
-        createIssueFn: (title, body) => {
-          factory("job", "create-task", "--title", title, { cwd: CALLER_CWD, stdin: body || title });
+        createIssueFn: (title, body, _labels, ceremony) => {
+          const createArgs = ["job", "create-task", "--title", title];
+          if (ceremony) createArgs.push("--ceremony", ceremony);
+          factory(...createArgs, { cwd: CALLER_CWD, stdin: body || title });
         },
       });
       await runQueue(pos[0] || null, profile, { asyncVisual });

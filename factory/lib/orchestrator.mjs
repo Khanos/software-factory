@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { appendActivity, makeRunId } from "./activity.mjs";
 import { buildInvocation, classifyError, parseInvocationResult, summarizeStreamLine } from "./adapters.mjs";
+import { ceremonyPromptBlock, normalizeCeremonyLevel } from "./ceremony.mjs";
 import {
   DecisionSchemaError,
   extractDecisionsBlock,
@@ -66,6 +67,7 @@ export function validateReport(role, report, config) {
       "SURFACES" in kv &&
       kv.SURFACES.split(",").map((s) => s.trim()).filter(Boolean).every((s) => surfaces.has(s)) &&
       ["yes", "no"].includes(kv.RESCOPED) &&
+      (!("CEREMONY" in kv) || normalizeCeremonyLevel(kv.CEREMONY) !== null) &&
       lines.length > headerLines.length;
   } else if (role === "builder") {
     valid = ["STATUS: READY", "STATUS: BLOCKED"].includes(first);
@@ -129,6 +131,10 @@ export function buildStagePrompt(repo, config, job, jobDir, role, outputFile, bo
     const ctxPath = path.join(path.dirname(jobDir), ".repo-context.md");
     if (fs.existsSync(ctxPath)) repoCtx = ` Repo context: ${ctxPath}.`;
   }
+  const activePhase = Array.isArray(job.phases) && job.current_phase
+    ? job.phases.find((p) => Number(p.id) === Number(job.current_phase)) || null
+    : null;
+  const ceremonyBlock = ceremonyPromptBlock(job.ceremony?.level, role, { activePhase });
   const ctxBlock = extraContext ? `\n\n## Request context\n\`\`\`json\n${JSON.stringify(extraContext, null, 2)}\n\`\`\`\n` : "";
   return (
     `Job: ${job.id}. Job folder: ${jobDir}/. Main checkout: ${repo}. ` +
@@ -139,6 +145,7 @@ export function buildStagePrompt(repo, config, job, jobDir, role, outputFile, bo
     "Do not change factory state, commit, push, or use GitHub tools. " +
     "Only the builder may edit project files, and only in its job worktree.\n\n" +
     body +
+    ceremonyBlock +
     ctxBlock
   );
 }
@@ -234,6 +241,7 @@ export function executeStage({
   else worktree = rawWorktree;
 
   const intake = job.intake || {};
+  const highStakesFrontier = job.ceremony?.level === "high_stakes" && ["reviewer-code", "reviewer-security", "approver"].includes(role);
   let plan;
   try {
     plan = resolveStage(config, availability, role, {
@@ -242,6 +250,7 @@ export function executeStage({
       roundNum: Math.max(1, Number(job.round || 1)),
       profile,
       unhealthy: circuit,
+      minTier: highStakesFrontier ? "frontier" : null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);
@@ -374,6 +383,7 @@ export async function executeStageAsync({
   else worktree = rawWorktree;
 
   const intake = job.intake || {};
+  const highStakesFrontier = job.ceremony?.level === "high_stakes" && ["reviewer-code", "reviewer-security", "approver"].includes(role);
   let plan;
   try {
     plan = resolveStage(config, availability, role, {
@@ -382,6 +392,7 @@ export async function executeStageAsync({
       roundNum: Math.max(1, Number(job.round || 1)),
       profile,
       unhealthy: circuit,
+      minTier: highStakesFrontier ? "frontier" : null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);

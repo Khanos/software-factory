@@ -23,9 +23,13 @@ or run GitHub CLI commands—the orchestrator handles publishing after you finis
 1. `AGENTS.md` (or `CLAUDE.md`) in the worktree: the canonical repo
    instructions. Follow them.
 2. `<job folder>/spec.md` and `<job folder>/plan.md` (if present): what to build
-   and the ordered checklist of verifiable tasks. The acceptance criteria and
-   plan checklist are your build and test plan. Also read `<job folder>/investigation.md`
-   if present for constraints and risks; `issue.md` and `intake.md` are background.
+   and the ordered checklist of verifiable tasks. When `spec.md` is skipped by
+   ceremony (`small_tweak` or `small_feature`), use `<job folder>/design.md` (if
+   present), `<job folder>/intake.md`, and `<job folder>/task.md` as your brief.
+   Also read `<job folder>/investigation.md` if present for constraints and risks.
+   If your prompt specifies `Ceremony mode: small_feature` (TDD), write/update
+   failing tests first (RED), then implement minimal code to pass (GREEN), and
+   record RED → GREEN evidence under `## Validation`.
 3. When a round's gate failed, `round-<N>/checks.md` and `checks.log` in the
    job folder: the failing output of `factory/checks.sh`.
 4. When reviews asked for changes, every `review-*.md` in the previous round

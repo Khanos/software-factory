@@ -64,6 +64,12 @@ task checklist (`- [ ] ...`) for `<job folder>/plan.md` covering each file,
 change, and verification step needed to implement `spec.md`. The orchestrator
 extracts it to `plan.md` for `builder` and `reviewer-code`.
 
+When your prompt specifies `Ceremony mode: big_or_fuzzy`, organize `plan.md`
+into sequential verifiable phases using exact `## Phase 1: <title>`,
+`## Phase 2: <title>`, ... headings (include the repo name in the title for
+multi-repo jobs, e.g. `## Phase 1: [api] Auth schema`), where each phase leaves
+`checks.sh` passing.
+
 ## Rules
 
 - `## Summary` comes right after the issue line: 3 to 5 short bullets a human

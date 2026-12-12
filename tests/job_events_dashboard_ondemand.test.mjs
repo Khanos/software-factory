@@ -7,12 +7,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  advanceJob,
   ANSWER_MARKER,
+  continuePhase,
   createTask,
   finishGrill,
   MARKER,
   openPrsForJob,
   repliedSinceQuestion,
+  setJobPhases,
   shouldGrill,
   syncJob,
   TRANSITIONS,
@@ -21,10 +24,12 @@ import {
 import { ensureWatcherRunning, isWatcherLive, parseRunArgv } from "../factory/bin/run";
 import { appendActivity, maybeRotateActivity, readActivityChunk } from "../factory/lib/activity.mjs";
 import { parseInvocationResult, summarizeStreamLine } from "../factory/lib/adapters.mjs";
-import { DecisionSchemaError, renderGrillDecisionsMd, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
+import { ceremonyPromptBlock, deriveCeremonyLevel, getCeremonyPolicy, normalizeCeremonyLevel } from "../factory/lib/ceremony.mjs";
+import { DecisionSchemaError, extractPlanPhases, renderGrillDecisionsMd, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
 import { drainGlobalRequests, drainJobEvents, hasPendingEvents } from "../factory/lib/events.mjs";
 import { buildStagePrompt } from "../factory/lib/orchestrator.mjs";
 import { discoverTargetRepos, jobWorktreePath, resolveJobsDir, resolveRepoScript } from "../factory/lib/paths.mjs";
+import { resolveStage } from "../factory/lib/router.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DASHBOARD_BIN = path.join(REPO, "factory", "bin", "dashboard");
@@ -72,7 +77,9 @@ function startDashboard(jobsDir, extraArgs = [], extraEnv = null) {
 
 test("job: transitions, grill triggers, mirrored answer detection, design.md, design-visual.html, and multi-repo PR cross-links", () => {
   assert.ok(TRANSITIONS.intake.has("grill"));
-  assert.deepEqual([...TRANSITIONS.grill].sort(), ["rejected", "spec"]);
+  assert.ok(TRANSITIONS.intake.has("build"));
+  assert.deepEqual([...TRANSITIONS.grill].sort(), ["build", "rejected", "spec"]);
+  assert.ok(TRANSITIONS.gate.has("pr-ready"));
   assert.ok(TRANSITIONS["needs-human"].has("merging"));
   assert.ok(WAITING.has("grill"));
 
@@ -253,6 +260,7 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       assert.ok(html.includes("reject-modal") && html.includes("data-act-reject-confirm") && html.includes("Reason for rejecting (optional)..."));
       assert.ok(html.includes("submitDiscussionAsk") && html.includes("data-retry-ask") && html.includes("Thinking…") && html.includes("!e.shiftKey"));
       assert.ok(html.includes('data-side-tab="terminal"') && html.includes("badge-terminal") && html.includes("btn-term-jump") && html.includes("stripAnsi"));
+      assert.ok(html.includes("cer-badge") && html.includes("start-ceremony") && html.includes("data-ceremony-override") && html.includes("Finish Grill → Build (TDD)") && html.includes("phase-stepper") && html.includes("Verify &amp; Continue to Phase") && html.includes("data-act-continue-phase") && html.includes("ceremonyStageTrackHtml"));
       assert.ok(!html.includes("prompt("));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
@@ -294,15 +302,19 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       await fetch(`${base}/api/jobs/001-demo/drafts`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftPayload) });
       assert.deepEqual(await (await fetch(`${base}/api/jobs/001-demo/drafts`)).json(), draftPayload);
 
-      // Start & sync endpoints + drainGlobalRequests
-      const startRes = await (await fetch(`${base}/api/jobs/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "New Grill" }) })).json();
+      // Start & sync endpoints + drainGlobalRequests (with ceremony)
+      const badStart = await fetch(`${base}/api/jobs/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "Bad", ceremony: "nope" }) });
+      assert.equal(badStart.status, 400);
+      const startRes = await (await fetch(`${base}/api/jobs/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "New Grill", ceremony: "small_feature" }) })).json();
       assert.equal(startRes.ok, true);
+      assert.equal(startRes.ceremony, "small_feature");
       const syncRes = await (await fetch(`${base}/api/sync`, { method: "POST" })).json();
       assert.equal(syncRes.ok, true);
       const started = [];
-      const drained = drainGlobalRequests(jobsDir, { createIssueFn: (t, _b, l) => started.push([t, l]) });
+      const drained = drainGlobalRequests(jobsDir, { createIssueFn: (t, _b, l, c) => started.push([t, l, c]) });
       assert.equal(drained.sync_requested, true);
       assert.equal(started.length, 1);
+      assert.equal(started[0][2], "small_feature");
     } finally {
       proc.kill();
     }
@@ -577,5 +589,165 @@ test("live terminal: activity.jsonl offset/rotation, adapters stream-json/summar
     } finally {
       srv.proc.kill();
     }
+  });
+});
+
+test("ceremony Paso 1: matrix + guardrail, --ceremony override, small_tweak shortcut, and small_feature TDD mode", () => {
+  // 1. Matrix derivation & security/high-risk guardrail
+  assert.equal(deriveCeremonyLevel({ complexity: "low", risk: "low", surfaces: [] }), "small_tweak");
+  assert.equal(deriveCeremonyLevel({ complexity: "low", risk: "medium", surfaces: ["ui"] }), "small_feature");
+  assert.equal(deriveCeremonyLevel({ complexity: "medium", risk: "medium", surfaces: [] }), "small_feature");
+  assert.equal(deriveCeremonyLevel({ complexity: "medium", risk: "medium", surfaces: [], rescoped: true }), "big_or_fuzzy");
+  assert.equal(deriveCeremonyLevel({ complexity: "high", risk: "low", surfaces: [] }), "big_or_fuzzy");
+  assert.equal(deriveCeremonyLevel({ complexity: "low", risk: "high", surfaces: [] }, { proposed: "small_tweak" }), "high_stakes");
+  assert.equal(deriveCeremonyLevel({ complexity: "low", risk: "low", surfaces: ["security"] }, { proposed: "small_tweak" }), "high_stakes");
+  assert.equal(normalizeCeremonyLevel("tweak"), "small_tweak");
+  assert.equal(normalizeCeremonyLevel("feature"), "small_feature");
+
+  // 2. Legacy job without ceremony keeps default behavior
+  const legacyPolicy = getCeremonyPolicy({}, { id: "000-old", stage: "grill" });
+  assert.equal(legacyPolicy.legacy, true);
+  assert.equal(legacyPolicy.skip_spec, false);
+
+  // 3. CLI --ceremony override + small_tweak (intake -> build -> gate -> pr-ready) + idempotent worktree
+  withTempDir((tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const repo = path.join(tmp, "app");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+
+    const tweakJob = createTask("Fix typo in button", "Rename Save to Apply", { repoArgs: [repo], jobsDir, ceremony: "tweak" });
+    assert.deepEqual(tweakJob.ceremony, { level: "small_tweak", source: "cli", locked: true });
+    const tdir = path.join(jobsDir, tweakJob.id);
+    fs.writeFileSync(path.join(tdir, "intake.md"), "DECISION: ACCEPT\nCOMPLEXITY: low\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- tiny fix\n");
+    tweakJob.agents = { reviewers: { code: "fast" } };
+
+    let wtCalls = 0;
+    const built = advanceJob(tweakJob, "build", { jobsDir, ensureWorktreeFn: () => { wtCalls += 1; } });
+    assert.equal(built.stage, "build");
+    assert.equal(built.round, 1);
+    assert.equal(wtCalls, 1);
+    assert.ok(fs.existsSync(path.join(tdir, "round-1")));
+
+    // gate PASS -> pr-ready directly for small_tweak
+    fs.writeFileSync(path.join(tdir, "build.md"), "STATUS: READY\n\n## Summary\n- done\n");
+    const gated = advanceJob(built, "gate", { jobsDir });
+    fs.writeFileSync(path.join(tdir, "round-1", "checks.md"), "GATE: PASS\n\n## Summary\n- ok\n");
+    const prReady = advanceJob(gated, "pr-ready", { jobsDir });
+    assert.equal(prReady.stage, "pr-ready");
+
+    // 4. small_feature: finishGrill -> build (skips spec) + strict TDD prompt injection
+    const featJob = createTask("Add candle preset", "Save glow presets", { repoArgs: [repo], jobsDir, ceremony: "feature" });
+    featJob.stage = "grill";
+    featJob.agents = { reviewers: { code: "standard" } };
+    let featWtCalls = 0;
+    const featBuilt = finishGrill(featJob, { jobsDir, ensureWorktreeFn: () => { featWtCalls += 1; } });
+    assert.equal(featBuilt.stage, "build");
+    assert.equal(featBuilt.round, 1);
+    assert.equal(featWtCalls, 1);
+
+    const builderPrompt = buildStagePrompt(repo, { base_branch: "main" }, featBuilt, path.join(jobsDir, featBuilt.id), "builder", "build.md", "Base body");
+    assert.ok(builderPrompt.includes("## Ceremony mode: `small_feature`"));
+    assert.ok(builderPrompt.includes("Strict TDD mode"));
+    assert.ok(ceremonyPromptBlock("small_tweak", "builder").includes("Direct mode"));
+  });
+});
+
+test("ceremony Paso 2: extractPlanPhases, phase-check/continue-phase/feedback, ceremony event, and high_stakes frontier/doubt-driven", async () => {
+  // 1. extractPlanPhases with multiple phases + safe single-phase fallback
+  const multi = extractPlanPhases("# Plan\n\n## Phase 1: [api] Schema & models\n- [ ] a\n\n## Phase 2: [web] Controls\n- [ ] b\n");
+  assert.deepEqual(
+    multi.map((p) => [p.id, p.title, p.status]),
+    [[1, "[api] Schema & models", "pending"], [2, "[web] Controls", "pending"]],
+  );
+  const fallback = extractPlanPhases("# Plan\n- [ ] single checklist without phase headings\n");
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].id, 1);
+
+  // 2. gate -> phase-check -> continue-phase -> build (phase 2) + feedback in phase-check repeats phase
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const repo = path.join(tmp, "app");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    const jobBin = path.join(REPO, "factory", "bin", "job");
+
+    const job = createTask("Multi-phase feature", "Build in phases", { repoArgs: [repo], jobsDir, ceremony: "big_or_fuzzy" });
+    const jdir = path.join(jobsDir, job.id);
+    setJobPhases(job, "## Phase 1: Data layer\n- [ ] a\n## Phase 2: UI layer\n- [ ] b\n");
+    job.stage = "gate";
+    job.round = 1;
+    job.agents = { reviewers: { code: "standard" } };
+    fs.mkdirSync(path.join(jdir, "round-1"), { recursive: true });
+    fs.writeFileSync(path.join(jdir, "round-1", "checks.md"), "GATE: PASS\nCOMMIT: abc1234\n\n## Summary\n- ok\n");
+
+    const paused = advanceJob(job, "phase-check", { jobsDir });
+    assert.equal(paused.stage, "phase-check");
+    assert.equal(paused.phases[0].status, "awaiting-check");
+    assert.equal(paused.phases[0].commit, "abc1234");
+    assert.ok(WAITING.has("phase-check"));
+
+    // Feedback in phase-check stays on phase 1 and returns to build
+    fs.writeFileSync(path.join(jdir, "job.json"), JSON.stringify(paused, null, 2));
+    fs.writeFileSync(path.join(jdir, "grill.json"), JSON.stringify({ agent: { status: "waiting", handled: 0 }, terms: [], visual: null, questions: [], superseded: [] }));
+    fs.writeFileSync(path.join(jdir, "events.jsonl"), JSON.stringify({ type: "send", seq: 1, actions: [{ type: "feedback", text: "Tighten phase 1 validation" }] }) + "\n");
+    const runJobCmd = (subcmd, ...cmdArgs) => {
+      const opts = cmdArgs.length && typeof cmdArgs.at(-1) === "object" ? cmdArgs.pop() : {};
+      const r = spawnSync(process.execPath, [jobBin, subcmd, ...cmdArgs], {
+        cwd: REPO,
+        env: { ...process.env, FACTORY_HOME: REPO, FACTORY_JOBS_DIR: jobsDir },
+        input: opts.stdin ?? "",
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    const afterFb = await drainJobEvents(paused, jdir, { runRoleFn: async () => "", jobCmdFn: runJobCmd });
+    assert.equal(afterFb.stage, "build");
+    const reloadedFb = JSON.parse(fs.readFileSync(path.join(jdir, "job.json"), "utf-8"));
+    assert.equal(reloadedFb.current_phase, 1);
+
+    // continue-phase advances from phase-check -> build phase 2 and injects Active phase into builder prompt
+    reloadedFb.stage = "phase-check";
+    reloadedFb.events_handled = afterFb.events_handled;
+    fs.writeFileSync(path.join(jdir, "job.json"), JSON.stringify(reloadedFb, null, 2));
+    fs.appendFileSync(path.join(jdir, "events.jsonl"), JSON.stringify({ type: "send", seq: 2, actions: [{ type: "continue-phase" }] }) + "\n");
+    const afterCont = await drainJobEvents(reloadedFb, jdir, { runRoleFn: async () => "", jobCmdFn: runJobCmd });
+    assert.equal(afterCont.stage, "build");
+    const reloadedP2 = JSON.parse(fs.readFileSync(path.join(jdir, "job.json"), "utf-8"));
+    assert.equal(reloadedP2.current_phase, 2);
+    assert.equal(reloadedP2.phases[0].status, "verified");
+    const p2Prompt = buildStagePrompt(repo, { base_branch: "main" }, reloadedP2, jdir, "builder", "build.md", "Base");
+    assert.ok(p2Prompt.includes("Phase 2 — UI layer"));
+
+    // 3. ceremony event allowed in grill (early) and superseded in build (late)
+    const earlyJob = createTask("Early ceremony change", "Task", { repoArgs: [repo], jobsDir });
+    const ejdir = path.join(jobsDir, earlyJob.id);
+    earlyJob.stage = "grill";
+    earlyJob.agents = { reviewers: { code: "fast" } };
+    fs.writeFileSync(path.join(ejdir, "job.json"), JSON.stringify(earlyJob, null, 2));
+    fs.writeFileSync(path.join(ejdir, "grill.json"), JSON.stringify({ agent: { status: "waiting", handled: 0 }, terms: [], visual: null, questions: [], superseded: [] }));
+    fs.writeFileSync(path.join(ejdir, "events.jsonl"), JSON.stringify({ type: "send", seq: 1, actions: [{ type: "ceremony", level: "high_stakes" }] }) + "\n");
+    await drainJobEvents(earlyJob, ejdir, { runRoleFn: async () => "", jobCmdFn: runJobCmd });
+    const upgraded = JSON.parse(fs.readFileSync(path.join(ejdir, "job.json"), "utf-8"));
+    assert.deepEqual(upgraded.ceremony, { level: "high_stakes", source: "dashboard", locked: true });
+    assert.equal(upgraded.agents.reviewers.security, "frontier");
+    assert.equal(upgraded.agents.reviewers.code, "frontier");
+
+    // Superseded when stage is build
+    upgraded.stage = "build";
+    fs.appendFileSync(path.join(ejdir, "events.jsonl"), JSON.stringify({ type: "send", seq: 2, actions: [{ type: "ceremony", level: "small_tweak" }] }) + "\n");
+    await drainJobEvents(upgraded, ejdir, { runRoleFn: async () => "", jobCmdFn: runJobCmd });
+    const grillAfterLate = JSON.parse(fs.readFileSync(path.join(ejdir, "grill.json"), "utf-8"));
+    assert.ok(grillAfterLate.superseded.length >= 1);
+
+    // 4. high_stakes frontier enforcement in router + Doubt-Driven prompt in approver
+    const cfg = JSON.parse(fs.readFileSync(path.join(REPO, "factory", "config.json"), "utf-8"));
+    const avail = { providers: { claude: { available: true, models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] } } };
+    const plan = resolveStage(cfg, avail, "approver", { risk: "low", profile: "fast", minTier: "frontier" });
+    assert.equal(plan.tier, "frontier");
+    assert.equal(plan.candidates[0].model, "claude-opus-5-5");
+
+    const approverPrompt = buildStagePrompt(repo, cfg, upgraded, ejdir, "approver", "decision.md", "Base");
+    assert.ok(approverPrompt.includes("Doubt-driven & Rollback check"));
+    assert.ok(ceremonyPromptBlock("high_stakes", "reviewer-security").includes("Doubt-Driven & Security Hardening"));
   });
 });

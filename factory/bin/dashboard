@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readActivityChunk } from "../lib/activity.mjs";
+import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
@@ -328,13 +329,20 @@ function startServer(opts) {
       const title = typeof body?.title === "string" ? body.title.trim() : "";
       if (!title) return sendJson(res, 400, { error: "title is required" });
       const desc = typeof body?.body === "string" ? body.body.trim() : "";
+      const rawCeremony = typeof body?.ceremony === "string" ? body.ceremony.trim() : "";
+      const ceremony = rawCeremony && rawCeremony !== "auto" ? normalizeCeremonyLevel(rawCeremony) : null;
+      if (rawCeremony && rawCeremony !== "auto" && !ceremony) {
+        return sendJson(res, 400, { error: `invalid ceremony level: ${rawCeremony}` });
+      }
       const extraLabels = Array.isArray(body?.labels) ? body.labels.filter((l) => typeof l === "string" && l.trim()) : [];
       const labels = Array.from(new Set(["factory", "factory:grill", ...extraLabels]));
       fs.mkdirSync(opts.jobsDir, { recursive: true });
       const reqPath = path.join(opts.jobsDir, "requests.jsonl");
       const seq = nextEventSeq(reqPath);
-      fs.appendFileSync(reqPath, JSON.stringify({ type: "start", seq, at: new Date().toISOString(), title, body: desc, labels }) + "\n", "utf-8");
-      return sendJson(res, 200, { ok: true, seq, labels });
+      const record = { type: "start", seq, at: new Date().toISOString(), title, body: desc, labels };
+      if (ceremony) record.ceremony = ceremony;
+      fs.appendFileSync(reqPath, JSON.stringify(record) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, seq, labels, ceremony });
     }
 
     if (req.method === "POST" && pathname === "/api/sync") {

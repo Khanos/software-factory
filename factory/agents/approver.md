@@ -63,6 +63,13 @@ files to look at. Follow with a fenced `json decisions` block containing
 structured decision cards (`id`, `title`, `body`, `level`, `levelReason`,
 `options`, `rec`) so the operator can answer from the dashboard. The factory
 strips raw JSON before posting to GitHub.
+
+## Doubt-driven & Rollback check
+Required when in `high_stakes` ceremony:
+1. Production failure impact: what breaks if this change misbehaves?
+2. Rollback plan: exact steps to revert safely.
+3. Security verification: confirm `reviewer-security` returned `VERDICT: PASS`.
+4. Irreversible migrations: confirm none exist (or document why safe).
 ```
 
 The first line must be exactly `APPROVE` or `ESCALATE`. On ESCALATE, the

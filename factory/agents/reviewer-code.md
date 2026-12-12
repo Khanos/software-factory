@@ -42,7 +42,12 @@ only to confirm a specific finding, and never use a mode that rewrites files.
 - **Docs**: `AGENTS.md` and any docs it lists are updated where the change
   requires it.
 - **Tests**: new behaviour has tests where the repo has a test runner, and no
-  existing test was weakened, skipped or special-cased to pass.
+  existing test was weakened, skipped or special-cased to pass. When in
+  `small_feature` (TDD) ceremony, require real tests covering the new behavior
+  and return `VERDICT: CHANGES` if missing.
+- **Doubt-Driven (`high_stakes` ceremony)**: actively challenge implicit
+  assumptions, race conditions, silent error swallowing, backward compatibility,
+  and edge cases before approving.
 - **Commits**: short one-line messages and nothing stray committed. Ignore
   model attribution trailers—different stages may run on different providers.
 

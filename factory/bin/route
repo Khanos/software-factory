@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { deriveCeremonyLevel, normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
 const REPO = resolveFactoryHome();
@@ -36,7 +37,22 @@ for (const surface of job.intake.surfaces || []) {
   Object.assign(reviewers, extra);
 }
 
+const lockedLevel = job.ceremony?.locked ? normalizeCeremonyLevel(job.ceremony.level) : null;
+const ceremonyLevel = lockedLevel || deriveCeremonyLevel(job.intake, {
+  targetRepos: job.target_repos || [],
+  proposed: job.intake.ceremony,
+});
+if (ceremonyLevel === "high_stakes") {
+  reviewers.code = "frontier";
+  reviewers.security = "frontier";
+}
+
+if (!lockedLevel) {
+  const cerRes = spawnSync(process.execPath, [jobBin, "ceremony", jobId, ceremonyLevel, "--auto"], { encoding: "utf-8", env });
+  if (cerRes.status !== 0) die((cerRes.stderr || "").trim());
+}
+
 const agents = { reviewers };
 const agRes = spawnSync(process.execPath, [jobBin, "agents", jobId, JSON.stringify(agents)], { encoding: "utf-8", env });
 if (agRes.status !== 0) die((agRes.stderr || "").trim());
-console.log(`${jobId}: reviewers ${Object.entries(reviewers).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+console.log(`${jobId}: reviewers ${Object.entries(reviewers).map(([k, v]) => `${k} ${v}`).join(", ")} [ceremony=${ceremonyLevel}]`);

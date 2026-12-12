@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { normalizeCeremonyLevel } from "./ceremony.mjs";
 import {
   defaultVisualState,
   extractDecisionsBlock,
@@ -79,8 +80,9 @@ export function drainGlobalRequests(jobsDir, { createIssueFn }) {
       const title = String(req.title || "").trim();
       const body = String(req.body || "").trim();
       const labels = (req.labels || ["factory", "factory:grill"]).map(String).filter(Boolean);
+      const ceremony = req.ceremony ? normalizeCeremonyLevel(req.ceremony) : null;
       if (title) {
-        createIssueFn(title, body, labels);
+        createIssueFn(title, body, labels, ceremony);
         started.push(title);
         syncRequested = true;
       }
@@ -102,8 +104,11 @@ function formatAnswerText(q, action) {
 function isActionValidForStage(stage, actionType) {
   if (["pr-ready", "merged", "rejected"].includes(stage)) return false;
   if (["finish", "skip"].includes(actionType)) return stage === "grill";
-  if (["feedback", "approve"].includes(actionType)) return stage === "needs-human";
-  if (actionType === "reject") return ["needs-info", "grill", "needs-human"].includes(stage);
+  if (actionType === "continue-phase") return stage === "phase-check";
+  if (actionType === "feedback") return stage === "needs-human" || stage === "phase-check";
+  if (actionType === "approve") return stage === "needs-human";
+  if (actionType === "ceremony") return ["intake", "grill", "needs-info"].includes(stage);
+  if (actionType === "reject") return ["needs-info", "grill", "phase-check", "needs-human"].includes(stage);
   if (["explore", "thread", "answer", "defer", "reopen"].includes(actionType)) {
     return ["needs-info", "grill", "needs-human"].includes(stage);
   }
@@ -260,6 +265,16 @@ export async function drainJobEvents(
         jobCmdFn("finish-grill", job.id, "--skip");
         stage = "spec";
         job.stage = stage;
+      } else if (atype === "continue-phase") {
+        jobCmdFn("continue-phase", job.id);
+        stage = "build";
+        job.stage = stage;
+      } else if (atype === "ceremony") {
+        const level = normalizeCeremonyLevel(action.level);
+        if (level) {
+          jobCmdFn("ceremony", job.id, level, "--dashboard");
+          job.ceremony = { level, source: "dashboard", locked: true };
+        }
       } else if (atype === "feedback") {
         const text = String(action.text || "").trim();
         if (text) {

@@ -140,6 +140,24 @@ export function extractArtifactBlock(markdown, tag) {
   return content ? `${content}\n` : null;
 }
 
+export function extractPlanPhases(planMd) {
+  const text = String(planMd || "");
+  const phases = [];
+  const re = /^##\s+Phase\s+(\d+)\s*[:\-—]\s*(.+?)\s*$/gim;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const id = Number(match[1]);
+    const title = match[2].trim();
+    if (Number.isInteger(id) && id > 0 && title) {
+      phases.push({ id, title, status: "pending", commit: null, gate: null });
+    }
+  }
+  if (!phases.length) {
+    return [{ id: 1, title: "Implementation", status: "pending", commit: null, gate: null }];
+  }
+  return phases.map((p, idx) => ({ ...p, id: idx + 1 }));
+}
+
 export function extractVisualHtml(markdown) {
   const match = VISUAL_FENCE_RE.exec(markdown);
   if (!match) return null;
