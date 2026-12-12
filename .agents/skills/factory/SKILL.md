@@ -28,14 +28,18 @@ Resolve `FACTORY_HOME` in this order:
    "$FACTORY_HOME/factory/bin/run" start --title "<title>" --text "<request>" [--repo <path> ...]
    ```
    This automatically creates `task.md`, runs pre-flight context indexing + `probe`,
-   runs `intake` → `grill` (round 1), launches `factory/bin/dashboard` on port `5190`
-   if not already running, and opens `http://localhost:5190/?job=<job-id>&tab=deliberation`.
-3. **Ensure the background watcher is running** so every browser click (**Send to Agent**,
-   **Explore deeper**, **Visual**, **Finalizar Grill → Spec**) is handled automatically:
-   - Check if `$JOBS_DIR/.watch-heartbeat` was modified within the last 15 seconds.
-   - If not, start `"$FACTORY_HOME/factory/bin/run" run --watch --dashboard` in the
-     background (as a detached/daemon process or background shell task so it keeps
-     processing Stage 1 Grill replies, Stage 2 Spec, and Stage 3 Factory → PRs).
+   runs `intake` → `grill` (round 1), launches the detached `factory/bin/dashboard`
+   on port `5190` AND the detached watcher (`run --watch --detach`) if not already
+   running, and opens `http://localhost:5190/?job=<job-id>&tab=deliberation`.
+3. **Verify the detached watcher is running** (so every browser click — **Send to Agent**,
+   **Explore deeper**, **Visual**, **Finish Grill → Spec** — survives agent/session restarts):
+   - `start` launches the detached watcher automatically, and you can safely re-run:
+     ```bash
+     "$FACTORY_HOME/factory/bin/run" --watch --detach
+     ```
+     It is idempotent (checks `$JOBS_DIR/.watch.pid` and `$JOBS_DIR/.watch-heartbeat`,
+     won't spawn duplicates, and logs to `$JOBS_DIR/watcher.log`). Do **not** rely on
+     a session-bound foreground/background shell task for the watcher.
 4. Reply to the user with **one short message** containing:
    - The live browser URL (`http://localhost:5190/?job=<job-id>&tab=deliberation`)
    - Confirmation that the background watcher is active and will automatically run

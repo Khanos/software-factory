@@ -111,12 +111,15 @@ function isActionValidForStage(stage, actionType) {
   return false;
 }
 
-async function runVisualDraw(jobDir, seq, notes, runRoleFn) {
+async function runVisualDraw(jobDir, seq, notes, runRoleFn, compareQuestion = null) {
   let currentNotes = [...notes];
+  let currentCompare = compareQuestion;
   while (true) {
     let html = null;
     try {
-      const report = await runRoleFn("visualizer", "visual.md", { notes: currentNotes });
+      const ctx = { notes: currentNotes };
+      if (currentCompare) ctx.compare_question = currentCompare;
+      const report = await runRoleFn("visualizer", "visual.md", ctx);
       html = extractVisualHtml(report);
     } catch {
       html = null;
@@ -129,7 +132,7 @@ async function runVisualDraw(jobDir, seq, notes, runRoleFn) {
       atomicWriteText(path.join(jobDir, "visual.html"), html + "\n");
       visual.version = Number(visual.version || 0) + 1;
       visual.at = utcNowIso();
-      visual.note = `v${visual.version}: updated`;
+      visual.note = currentCompare ? `v${visual.version}: ${currentCompare.toUpperCase()} A vs B` : `v${visual.version}: updated`;
     }
     const queued = [...(visual.queued || [])];
     if (queued.length) {
@@ -138,6 +141,7 @@ async function runVisualDraw(jobDir, seq, notes, runRoleFn) {
       visual.drawing = { seq, since: utcNowIso() };
       saveGrillState(jobDir, state);
       currentNotes = queued;
+      currentCompare = null;
     } else {
       visual.drawing = null;
       saveGrillState(jobDir, state);
@@ -184,6 +188,7 @@ export async function drainJobEvents(
     const needsHumanAnswers = [];
     const visualRequestNotes = [];
     let requestedVisual = false;
+    let compareQuestion = null;
 
     for (const action of actions) {
       const atype = action.type || "";
@@ -237,6 +242,7 @@ export async function drainJobEvents(
           }
         } else {
           requestedVisual = true;
+          if (action.q) compareQuestion = String(action.q);
           if (!state.visual) state.visual = defaultVisualState();
           state.visual.stale = false;
           state.visual.drawing = { seq, since: utcNowIso() };
@@ -291,7 +297,7 @@ export async function drainJobEvents(
     }
 
     saveGrillState(jobDir, state);
-    if (requestedVisual) pendingVisualDraws.push([seq, visualRequestNotes]);
+    if (requestedVisual) pendingVisualDraws.push([seq, visualRequestNotes, compareQuestion]);
     handled = seq;
   }
 
@@ -300,12 +306,12 @@ export async function drainJobEvents(
   saveGrillState(jobDir, state);
   job.events_handled = handled;
 
-  for (const [seq, notes] of pendingVisualDraws) {
+  for (const [seq, notes, cmpQ] of pendingVisualDraws) {
     if (asyncVisual) {
-      const p = runVisualDraw(jobDir, seq, notes, runRoleFn);
+      const p = runVisualDraw(jobDir, seq, notes, runRoleFn, cmpQ);
       if (visualPromises) visualPromises.push(p);
     } else {
-      await runVisualDraw(jobDir, seq, notes, runRoleFn);
+      await runVisualDraw(jobDir, seq, notes, runRoleFn, cmpQ);
     }
   }
 

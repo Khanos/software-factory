@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -206,6 +206,38 @@ function startServer(opts) {
       return sendJson(res, 200, listJobs(opts.jobsDir));
     }
 
+    if (req.method === "GET" && pathname === "/api/listener") {
+      let active = false;
+      try {
+        const stat = fs.statSync(path.join(opts.jobsDir, ".watch-heartbeat"));
+        active = Date.now() - stat.mtimeMs < 15000;
+      } catch {}
+      const runBin = path.join(FACTORY_HOME, "factory", "bin", "run");
+      return sendJson(res, 200, {
+        active,
+        command: `${runBin} --watch --detach`,
+        factory_home: FACTORY_HOME,
+        jobs_dir: opts.jobsDir,
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/listener/start") {
+      const runBin = path.join(FACTORY_HOME, "factory", "bin", "run");
+      const resRun = spawnSync(process.execPath, [runBin, "run", "--watch", "--detach"], {
+        cwd: FACTORY_HOME,
+        env: { ...process.env, FACTORY_HOME, FACTORY_JOBS_DIR: opts.jobsDir },
+        encoding: "utf-8",
+      });
+      if (resRun.status !== 0) {
+        return sendJson(res, 500, { ok: false, error: (resRun.stderr || resRun.stdout || "failed to start listener").trim() });
+      }
+      let info = {};
+      try {
+        info = JSON.parse((resRun.stdout || "").trim().split("\n")[0] || "{}");
+      } catch {}
+      return sendJson(res, 200, { ok: true, active: true, command: `${runBin} --watch --detach`, ...info });
+    }
+
     if (req.method === "POST" && pathname === "/api/jobs/start") {
       let body;
       try {
@@ -307,6 +339,29 @@ function startServer(opts) {
       if (!fs.existsSync(reportPath)) return sendJson(res, 404, { error: "report not found" });
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       return res.end(fs.readFileSync(reportPath, "utf-8"));
+    }
+
+    if (req.method === "POST" && sub === "ask") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      const q = typeof body?.q === "string" ? body.q.trim() : "";
+      const text = typeof body?.text === "string" ? body.text.trim() : "";
+      if (!q || !text) {
+        return sendJson(res, 400, { error: "q and text are required" });
+      }
+      const eventsPath = path.join(dir, "events.jsonl");
+      const seq = nextEventSeq(eventsPath);
+      const at = new Date().toISOString();
+      fs.appendFileSync(
+        eventsPath,
+        JSON.stringify({ type: "send", seq, at, job: jobId, actions: [{ q, type: "thread", text }] }) + "\n",
+        "utf-8",
+      );
+      return sendJson(res, 200, { ok: true, seq, q, text });
     }
 
     if (req.method === "POST" && sub === "events") {

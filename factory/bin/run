@@ -99,6 +99,75 @@ async function ensureDashboardRunning(port = 5190) {
   return `http://localhost:${port}`;
 }
 
+export function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function isWatcherLive(jobsDir = JOBS, { heartbeatTtlMs = 15000 } = {}) {
+  const pidPath = path.join(jobsDir, ".watch.pid");
+  const hbPath = path.join(jobsDir, ".watch-heartbeat");
+  let pid = null;
+  if (fs.existsSync(pidPath)) {
+    try {
+      const parsed = Number(fs.readFileSync(pidPath, "utf-8").trim());
+      if (isPidAlive(parsed)) pid = parsed;
+    } catch {}
+  }
+  let hbFresh = false;
+  if (fs.existsSync(hbPath)) {
+    try {
+      hbFresh = Date.now() - fs.statSync(hbPath).mtimeMs < heartbeatTtlMs;
+    } catch {}
+  }
+  if (pid && hbFresh) return { live: true, pid };
+  if (pid) {
+    try {
+      const pidAge = Date.now() - fs.statSync(pidPath).mtimeMs;
+      if (pidAge < 10000) return { live: true, pid };
+    } catch {}
+  }
+  if (hbFresh) return { live: true, pid: null };
+  return { live: false, pid: null };
+}
+
+export function ensureWatcherRunning(
+  jobsDir = JOBS,
+  { profile = null, port = 5190, dashboard = false, runBin = path.join(BIN, "run") } = {},
+) {
+  const status = isWatcherLive(jobsDir);
+  if (status.live) return { started: false, live: true, pid: status.pid };
+
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const logPath = path.join(jobsDir, "watcher.log");
+  const pidPath = path.join(jobsDir, ".watch.pid");
+  const hbPath = path.join(jobsDir, ".watch-heartbeat");
+  const outFd = fs.openSync(logPath, "a");
+  const args = [runBin, "run", "--watch"];
+  if (profile) args.push("--profile", profile);
+  if (dashboard) args.push("--dashboard", "--port", String(port));
+  try {
+    const child = spawn(process.execPath, args, {
+      cwd: CALLER_CWD,
+      env: factoryEnv({ FACTORY_JOBS_DIR: jobsDir }),
+      detached: true,
+      stdio: ["ignore", outFd, outFd],
+    });
+    fs.writeFileSync(pidPath, `${child.pid}\n`, "utf-8");
+    fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
+    child.unref();
+    return { started: true, live: true, pid: child.pid, log: logPath };
+  } finally {
+    try { fs.closeSync(outFd); } catch {}
+  }
+}
+
 function openBrowser(url) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
@@ -267,6 +336,7 @@ async function startTask({ title, text, repoArgs, profile, openBrowserFlag = tru
   const unhealthy = new Set();
   await runJob(jobId, availability, profile, unhealthy);
   const base = await ensureDashboardRunning(port);
+  ensureWatcherRunning(JOBS, { profile, port });
   const url = `${base}/?job=${jobId}&tab=deliberation`;
   if (openBrowserFlag) openBrowser(url);
   console.log(`factory: started ${jobId} -> ${url}`);
@@ -310,13 +380,25 @@ function parseFlags(argv) {
   return { pos, flags };
 }
 
-async function main(argv) {
+export function parseRunArgv(argv) {
+  if (!argv.length || argv[0] === "-h" || argv[0] === "--help") {
+    return { action: "help", pos: [], flags: { repo: [] } };
+  }
+  if (argv[0].startsWith("-")) {
+    const { pos, flags } = parseFlags(argv);
+    return { action: "run", pos, flags };
+  }
   const [action, ...rest] = argv;
   const { pos, flags } = parseFlags(rest);
+  return { action, pos, flags };
+}
+
+async function main(argv) {
+  const { action, pos, flags } = parseRunArgv(argv);
   const profile = flags.profile || CONFIG.default_profile || "balanced";
 
-  if (!action || action === "-h" || action === "--help") {
-    console.log("Usage: run <start|run|probe|feedback|reject> [options]");
+  if (action === "help") {
+    console.log("Usage: run <start|run|probe|feedback|reject> [options]\n       run --watch [--detach] [--dashboard]");
     return 0;
   }
 
@@ -356,9 +438,24 @@ async function main(argv) {
       return reqRes;
     };
     if (flags.watch) {
+      if (flags.detach) {
+        const res = ensureWatcherRunning(JOBS, { profile, port: Number(flags.port || 5190), dashboard: false });
+        process.stdout.write(JSON.stringify({ type: "watcher", ...res }) + "\n");
+        return 0;
+      }
       const hbPath = path.join(JOBS, ".watch-heartbeat");
+      const pidPath = path.join(JOBS, ".watch.pid");
       fs.mkdirSync(JOBS, { recursive: true });
-      const stop = () => { try { fs.unlinkSync(hbPath); } catch {} process.exit(0); };
+      fs.writeFileSync(pidPath, `${process.pid}\n`, "utf-8");
+      const stop = () => {
+        try { fs.unlinkSync(hbPath); } catch {}
+        try {
+          if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, "utf-8").trim() === String(process.pid)) {
+            fs.unlinkSync(pidPath);
+          }
+        } catch {}
+        process.exit(0);
+      };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
       fs.writeFileSync(hbPath, String(Date.now()), "utf-8");

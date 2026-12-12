@@ -30,9 +30,10 @@ with the enriched `investigation.md` content so the orchestrator updates
   questions per round whose prerequisites are settled.
 - Give each question a `title`, `body`, `level` (`skim|check|careful|yours`),
   `levelReason`, lettered `options` (each rated on `ux`, `correct`, `risk`,
-  `cost` with `good|mixed|poor|na`; omit ratings on `yours`), `rec` (`option` or
-  `options` for `multi: true`, plus `why` naming the weakest axis honestly),
-  `deps`, and `durable` (`true` for hard-to-reverse trade-offs).
+  `cost` with `good|mixed|poor|na`; omit ratings on `yours`; optionally include
+  a short `scope` or `impact` string like `"2 files · no migration"`), `rec`
+  (`option` or `options` for `multi: true`, plus `why` naming the weakest axis
+  honestly), `deps`, and `durable` (`true` for hard-to-reverse trade-offs).
 - When every branch is settled, emit `"done": true` and an empty `questions` list.
 
 ## Output format (`grill.md`)

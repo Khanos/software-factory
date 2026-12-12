@@ -79,6 +79,12 @@ export function validateDecisionsPayload(payload) {
         throw new DecisionSchemaError(`question ${q.id} option requires non-blank k and text`);
       }
       optionKeys.add(opt.k);
+      if (opt.scope !== undefined && opt.scope !== null && typeof opt.scope !== "string") {
+        throw new DecisionSchemaError(`question ${q.id} option ${opt.k} scope must be a string`);
+      }
+      if (opt.impact !== undefined && opt.impact !== null && typeof opt.impact !== "string") {
+        throw new DecisionSchemaError(`question ${q.id} option ${opt.k} impact must be a string`);
+      }
       if (q.level === "yours" && opt.ratings && Object.keys(opt.ratings).length > 0) {
         throw new DecisionSchemaError(`question ${q.id} is level 'yours' and must not include ratings`);
       }

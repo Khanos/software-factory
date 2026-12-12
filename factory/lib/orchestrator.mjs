@@ -123,7 +123,7 @@ export function buildStagePrompt(repo, config, job, jobDir, role, outputFile, bo
     }
   }
   let repoCtx = "";
-  if (["intake", "grill", "spec-writer"].includes(role)) {
+  if (["intake", "grill", "spec-writer", "explore", "visualizer"].includes(role)) {
     const ctxPath = path.join(path.dirname(jobDir), ".repo-context.md");
     if (fs.existsSync(ctxPath)) repoCtx = ` Repo context: ${ctxPath}.`;
   }

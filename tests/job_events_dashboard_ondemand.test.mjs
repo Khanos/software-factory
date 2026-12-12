@@ -18,7 +18,10 @@ import {
   TRANSITIONS,
   WAITING,
 } from "../factory/bin/job";
+import { ensureWatcherRunning, isWatcherLive, parseRunArgv } from "../factory/bin/run";
+import { DecisionSchemaError, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
 import { drainGlobalRequests, drainJobEvents, hasPendingEvents } from "../factory/lib/events.mjs";
+import { buildStagePrompt } from "../factory/lib/orchestrator.mjs";
 import { discoverTargetRepos, jobWorktreePath, resolveJobsDir, resolveRepoScript } from "../factory/lib/paths.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -238,7 +241,10 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       const htmlResp = await fetch(`${base}/`);
       const html = await htmlResp.text();
       assert.equal(htmlResp.status, 200);
-      assert.ok(html.includes("Deliberación") && html.includes("Monitorización") && html.includes("+ Iniciar Grill"));
+      assert.ok(html.includes("Deliberation") && html.includes("Monitoring") && html.includes("+ Start Grill"));
+      assert.ok(html.includes("g-opt-custom") && html.includes("g-opt-custom.editing") && html.includes("crumb-status") && html.includes("data-clear-free") && html.includes("jobRef("));
+      assert.ok(html.includes("g-why-inline") && html.includes("data-copy-watch") && html.includes("badge-visual") && html.includes("badge-docs") && html.includes("footer-right"));
+      assert.ok(html.includes("data-quick-ask") && html.includes("data-use-reply-q") && html.includes("g-scope") && html.includes("g-explore-inline") && html.includes("data-next-open") && html.includes("finish-modal") && html.includes("data-act-preview-ab") && html.includes("data-inbox-filter") && html.includes("listener-pill") && html.includes("data-start-listener"));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
       assert.equal(visResp.status, 200);
@@ -247,12 +253,25 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       const travResp = await fetch(`${base}/api/jobs/001-demo/report/..%2F..%2Fetc%2Fpasswd`);
       assert.ok([400, 403, 404].includes(travResp.status));
 
-      // Heartbeat & drafts
+      // Heartbeat, /api/listener, /api/jobs/:id/ask & drafts
+      const l1 = await (await fetch(`${base}/api/listener`)).json();
+      assert.equal(l1.active, false);
+      assert.ok(l1.command.endsWith(path.join("factory", "bin", "run") + " --watch --detach"));
       const g1 = await (await fetch(`${base}/api/jobs/001-demo/grill`)).json();
       assert.equal(g1.listener_active, false);
       fs.writeFileSync(path.join(jobsDir, ".watch-heartbeat"), "1");
+      const l2 = await (await fetch(`${base}/api/listener`)).json();
+      assert.equal(l2.active, true);
       const g2 = await (await fetch(`${base}/api/jobs/001-demo/grill`)).json();
       assert.equal(g2.listener_active, true);
+
+      const badAsk = await fetch(`${base}/api/jobs/001-demo/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: "q1" }) });
+      assert.equal(badAsk.status, 400);
+      const okAsk = await (await fetch(`${base}/api/jobs/001-demo/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: "q1", text: "Which files do A vs B touch?" }) })).json();
+      assert.equal(okAsk.ok, true);
+      const evLines = fs.readFileSync(path.join(jobDir, "events.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+      assert.equal(evLines[0].actions[0].type, "thread");
+      assert.equal(evLines[0].actions[0].q, "q1");
 
       const draftPayload = { answers: { q1: { kind: "option", option: "A" } }, freeText: {}, threads: { q1: "why?" }, visualFeedback: "" };
       await fetch(`${base}/api/jobs/001-demo/drafts`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftPayload) });
@@ -288,5 +307,107 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
     assert.equal(ig.status, 0, ig.stderr);
     assert.equal(fs.lstatSync(path.join(fakeUserHome, ".agents", "skills", "factory")).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(path.join(fakeUserHome, ".claude", "skills", "factory")).isSymbolicLink(), true);
+  });
+});
+
+test("deliberation context upgrades: option scope/impact validation, explore repo-context injection, and Preview A vs B compare_question", async () => {
+  // 1. decisions: optional scope & impact
+  const validPayload = {
+    questions: [
+      {
+        id: "q1",
+        title: "Glow mode",
+        level: "check",
+        levelReason: "clear winner",
+        options: [
+          { k: "A", text: "Explicit upgrade", scope: "2 files · no migration" },
+          { k: "B", text: "Auto upgrade", impact: "touches renderer + save schema" },
+        ],
+        rec: { option: "A", why: "Safer for saved projects." },
+      },
+    ],
+  };
+  assert.doesNotThrow(() => validateDecisionsPayload(validPayload));
+  assert.throws(
+    () => validateDecisionsPayload({
+      questions: [{ id: "q1", title: "Bad", options: [{ k: "A", text: "x", scope: 123 }], rec: { option: "A", why: "y" } }],
+    }),
+    DecisionSchemaError,
+  );
+
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "001-ui");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(path.join(jobsDir, ".repo-context.md"), "# Repo Context\n");
+
+    // 2. orchestrator: explore & visualizer receive .repo-context.md
+    const fakeJob = { id: "001-ui", worktree: tmp, branch: "factory/001-ui", issue: null, pr: null, round: 0 };
+    const explorePrompt = buildStagePrompt(tmp, { base_branch: "main" }, fakeJob, jobDir, "explore", "explore.md", "body");
+    const visPrompt = buildStagePrompt(tmp, { base_branch: "main" }, fakeJob, jobDir, "visualizer", "visual.md", "body");
+    assert.ok(explorePrompt.includes(".repo-context.md"));
+    assert.ok(visPrompt.includes(".repo-context.md"));
+
+    // 3. events: Preview A vs B forwards compare_question to visualizer
+    fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ id: "001-ui", stage: "grill", events_handled: 0 }));
+    fs.writeFileSync(path.join(jobDir, "grill.json"), JSON.stringify({ agent: { status: "waiting", handled: 0 }, terms: [], visual: null, questions: [], superseded: [] }));
+    fs.writeFileSync(path.join(jobDir, "events.jsonl"), JSON.stringify({ type: "send", seq: 1, actions: [{ type: "visualize", q: "q1", text: "Compare A vs B" }] }) + "\n");
+
+    const calls = [];
+    await drainJobEvents({ id: "001-ui", stage: "grill", events_handled: 0 }, jobDir, {
+      runRoleFn: async (role, _out, ctx) => {
+        calls.push([role, ctx]);
+        return "# Visual v1\n\n## Summary\n- compared\n\n```html visual\n<!doctype html><html><body>A vs B</body></html>\n```\n";
+      },
+      jobCmdFn: () => "",
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "visualizer");
+    assert.equal(calls[0][1].compare_question, "q1");
+    const state = JSON.parse(fs.readFileSync(path.join(jobDir, "grill.json"), "utf-8"));
+    assert.ok(state.visual.note.includes("Q1 A vs B"));
+  });
+});
+
+test("watcher CLI shorthand & idempotent detached lifecycle", () => {
+  // Shorthand flag parsing
+  assert.deepEqual(parseRunArgv(["--watch"]), { action: "run", pos: [], flags: { repo: [], watch: true } });
+  assert.deepEqual(parseRunArgv(["--watch", "--detach", "--dashboard"]), {
+    action: "run",
+    pos: [],
+    flags: { repo: [], watch: true, detach: true, dashboard: true },
+  });
+  assert.deepEqual(parseRunArgv(["run", "--watch", "--profile", "fast"]), {
+    action: "run",
+    pos: [],
+    flags: { repo: [], watch: true, profile: "fast" },
+  });
+  assert.equal(parseRunArgv(["--help"]).action, "help");
+
+  // Idempotent detached startup
+  withTempDir((tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const fakeRun = path.join(tmp, "fake-run.mjs");
+    fs.writeFileSync(fakeRun, "setInterval(() => {}, 1000);\n", "utf-8");
+
+    assert.equal(isWatcherLive(jobsDir).live, false);
+    const first = ensureWatcherRunning(jobsDir, { runBin: fakeRun });
+    try {
+      assert.equal(first.started, true);
+      assert.equal(first.live, true);
+      assert.ok(first.pid > 0);
+      assert.ok(fs.existsSync(path.join(jobsDir, ".watch.pid")));
+      assert.ok(fs.existsSync(path.join(jobsDir, ".watch-heartbeat")));
+
+      // Second call must be idempotent and not spawn a duplicate
+      const second = ensureWatcherRunning(jobsDir, { runBin: fakeRun });
+      assert.equal(second.started, false);
+      assert.equal(second.live, true);
+      assert.equal(second.pid, first.pid);
+    } finally {
+      if (first.pid) {
+        try { process.kill(first.pid, "SIGTERM"); } catch {}
+      }
+    }
   });
 });

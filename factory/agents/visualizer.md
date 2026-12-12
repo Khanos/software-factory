@@ -38,6 +38,10 @@ the complete Markdown report containing a self-contained `html visual` block for
 - **Prototype (`kind = prototype`)**: working interactive controls, plausible
   fake data, and for changes to an existing app, reproduce the app's real chrome,
   colors, spacing, and tokens at screenshot-like fidelity.
+- **Focused comparison (`compare_question` in request context)**: when a
+  specific question id is provided (e.g. `Preview A vs B`), render a clear
+  side-by-side or toggleable Option A vs Option B visual comparison for that
+  question so the operator can judge the difference at a glance.
 - **Diagram (`kind = diagram`)**: inline SVG (or HTML boxes + SVG arrows) with
   labeled edges and a clear legend.
 

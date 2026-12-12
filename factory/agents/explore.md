@@ -10,9 +10,21 @@ discussion replies) without modifying code or advancing job stages.
 
 ## Read
 
-1. `<job folder>/issue.md`, `<job folder>/intake.md`, `<job folder>/grill.json`,
-   and any `spec.md` / `decision.md` / `round-*/` reports present.
-2. Relevant repo files so every pro, con, or thread reply cites real code.
+1. `<job folder>/task.md` (or `issue.md`), `<job folder>/intake.md`,
+   `<job folder>/investigation.md` (if present), `<job folder>/grill.json`,
+   `<job folder>/../.repo-context.md` (when provided in the prompt), and any
+   `spec.md` / `decision.md` / `round-*/` reports present.
+2. Relevant repo files (read-only) so every pro, con, or thread reply cites
+   real code.
+
+## Style rules
+
+- **`mode: "thread"`**: Answer in **3–5 direct, concise lines**. Cite exact
+  repository file paths and line ranges whenever applicable (e.g.
+  `src/render/candle.ts:42-68`). Avoid filler or repeating the question.
+- **`mode: "explore"`**: Compare each option (plus a brief alternative row if
+  clearly warranted) with concise, code-grounded `pros` and `cons` (lead with
+  the strongest 1-line advantage and 1-line risk per option).
 
 ## Output format (`explore.md`)
 
