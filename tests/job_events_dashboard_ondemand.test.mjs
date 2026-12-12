@@ -245,6 +245,8 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       assert.ok(html.includes("g-opt-custom") && html.includes("g-opt-custom.editing") && html.includes("crumb-status") && html.includes("data-clear-free") && html.includes("jobRef("));
       assert.ok(html.includes("g-why-inline") && html.includes("data-copy-watch") && html.includes("badge-visual") && html.includes("badge-docs") && html.includes("footer-right"));
       assert.ok(html.includes("data-quick-ask") && html.includes("data-use-reply-q") && html.includes("g-scope") && html.includes("g-explore-inline") && html.includes("data-next-open") && html.includes("finish-modal") && html.includes("data-act-preview-ab") && html.includes("data-inbox-filter") && html.includes("listener-pill") && html.includes("data-start-listener"));
+      assert.ok(html.includes("reject-modal") && html.includes("data-act-reject-confirm") && html.includes("Reason for rejecting (optional)..."));
+      assert.ok(!html.includes("prompt("));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
       assert.equal(visResp.status, 200);
@@ -408,6 +410,46 @@ test("watcher CLI shorthand & idempotent detached lifecycle", () => {
       if (first.pid) {
         try { process.kill(first.pid, "SIGTERM"); } catch {}
       }
+    }
+  });
+});
+
+test("reject flow: works both with and without a reason (events + job CLI)", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const repo = path.join(tmp, "app");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    const jobBin = path.join(REPO, "factory", "bin", "job");
+
+    for (const [slug, reason] of [["no-reason", ""], ["with-reason", "Out of scope for v1"]]) {
+      const job = createTask(`Reject ${slug}`, "Test task", { repoArgs: [repo], jobsDir });
+      job.stage = "grill";
+      const jdir = path.join(jobsDir, job.id);
+      fs.writeFileSync(path.join(jdir, "job.json"), JSON.stringify(job, null, 2));
+      fs.writeFileSync(path.join(jdir, "grill.json"), JSON.stringify({ agent: { status: "waiting", handled: 0 }, terms: [], visual: null, questions: [], superseded: [] }));
+      fs.writeFileSync(
+        path.join(jdir, "events.jsonl"),
+        JSON.stringify({ type: "send", seq: 1, actions: [{ type: "reject", reason, text: reason }] }) + "\n",
+      );
+
+      const updated = await drainJobEvents(job, jdir, {
+        runRoleFn: async () => "",
+        jobCmdFn: (subcmd, ...cmdArgs) => {
+          const opts = cmdArgs.length && typeof cmdArgs.at(-1) === "object" ? cmdArgs.pop() : {};
+          const r = spawnSync(process.execPath, [jobBin, subcmd, ...cmdArgs], {
+            cwd: REPO,
+            env: { ...process.env, FACTORY_HOME: REPO, FACTORY_JOBS_DIR: jobsDir },
+            input: opts.stdin ?? "",
+            encoding: "utf-8",
+          });
+          assert.equal(r.status, 0, r.stderr);
+          return r.stdout;
+        },
+      });
+      assert.equal(updated.stage, "rejected");
+      const rejMd = fs.readFileSync(path.join(jdir, "rejection.md"), "utf-8");
+      assert.ok(rejMd.startsWith("REJECTED"));
+      if (reason) assert.ok(rejMd.includes(reason));
     }
   });
 });

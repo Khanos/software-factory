@@ -272,7 +272,8 @@ export async function drainJobEvents(
         stage = "pr-ready";
         job.stage = stage;
       } else if (atype === "reject") {
-        const reason = String(action.text || "Rejected from dashboard.").trim();
+        const raw = action.reason ?? action.text ?? "";
+        const reason = typeof raw === "string" ? raw.trim() : "";
         jobCmdFn("reject", job.id, { stdin: reason });
         stage = "rejected";
         job.stage = stage;

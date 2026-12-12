@@ -515,6 +515,14 @@
   .modal-list li { padding: 6px 9px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
   .modal-warn { padding: 8px 10px; border-radius: 7px; border: 1px solid var(--stage-line); background: var(--stage-soft); color: var(--changes); font-size: 12.5px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .modal-textarea {
+    width: 100%; min-height: 88px; resize: vertical;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); padding: 9px 11px; font: inherit; font-size: 13px; line-height: 1.5;
+  }
+  .modal-textarea:focus { outline: none; border-color: var(--accent); }
+  .btn.danger-fill { background: var(--human); border-color: var(--human); color: var(--on-fill); font-weight: 600; }
+  .btn.danger-fill:hover { opacity: .92; border-color: var(--human); }
   .g-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
   .g-chip { font-size: 11.5px; line-height: 1; padding: 4px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
   .g-chip.good { background: var(--chip-g-bg); color: var(--chip-g-ink); border-color: var(--chip-g-line); }
@@ -677,6 +685,7 @@
 </div>
 
 <div class="modal-backdrop" id="finish-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="finish-modal-title"></div>
+<div class="modal-backdrop" id="reject-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="reject-modal-title"></div>
 <script>
 const POLL_MS = 2000
 const COLUMNS = [
@@ -719,6 +728,7 @@ let delibGrill = null
 let lastDelibCardsKey = ''
 let confirmFinish = false
 let finishModalOpen = false
+let rejectModalJobId = null
 let activeCustomQid = null
 let inboxFilter = 'active'
 let listenerActive = null
@@ -933,6 +943,44 @@ function closeFinishModal() {
   finishModalOpen = false
   const modal = $('finish-modal')
   if (modal) modal.style.display = 'none'
+}
+
+function openRejectModal(jobId) {
+  const job = jobs.find((j) => j.id === jobId)
+  if (!job) return
+  rejectModalJobId = jobId
+  const modal = $('reject-modal')
+  if (!modal) return
+  modal.innerHTML = `
+    <div class="modal-card">
+      <h3 id="reject-modal-title">Reject ${esc(jobRef(job))} ${esc(job.title)}</h3>
+      <div class="modal-sec">
+        <textarea class="modal-textarea" id="reject-reason-in" placeholder="Reason for rejecting (optional)..."></textarea>
+        <div class="kbd-hint" style="margin-top:6px">Press ⌘↩ / Ctrl+Enter to confirm, or Esc to cancel.</div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-act-reject-cancel>Cancel</button>
+        <button type="button" class="btn danger-fill" data-act-reject-confirm>Reject job</button>
+      </div>
+    </div>`
+  modal.style.display = 'flex'
+  const ta = $('reject-reason-in')
+  if (ta) ta.focus()
+}
+
+function closeRejectModal() {
+  rejectModalJobId = null
+  const modal = $('reject-modal')
+  if (modal) modal.style.display = 'none'
+}
+
+async function submitRejectModal() {
+  const jobId = rejectModalJobId
+  if (!jobId) return
+  const reason = ($('reject-reason-in')?.value || '').trim()
+  closeRejectModal()
+  await postEvents(jobId, [{ type: 'reject', reason, text: reason }])
+  return poll()
 }
 
 function apiUrl(p) {
@@ -2047,6 +2095,13 @@ document.addEventListener('click', async (e) => {
     closeFinishModal()
     return
   }
+  if (e.target.id === 'reject-modal' || e.target.closest('[data-act-reject-cancel]')) {
+    closeRejectModal()
+    return
+  }
+  if (e.target.closest('[data-act-reject-confirm]')) {
+    return submitRejectModal()
+  }
   const mainTabEl = e.target.closest('[data-main-tab]')
   if (mainTabEl) return setMainTab(mainTabEl.dataset.mainTab)
   const sideTabEl = e.target.closest('[data-side-tab]')
@@ -2194,10 +2249,8 @@ document.addEventListener('click', async (e) => {
     return poll()
   }
   if (targetJobId && e.target.closest('[data-act-reject]')) {
-    const reason = prompt('Reason for rejecting this job?')
-    if (!reason || !reason.trim()) return
-    await postEvents(targetJobId, [{ type: 'reject', text: reason.trim() }])
-    return poll()
+    openRejectModal(targetJobId)
+    return
   }
   if (targetJobId && e.target.closest('[data-act-visualize]')) { await postEvents(targetJobId, [{ type: 'visualize' }]); return poll() }
   const visFbEl = e.target.closest('[data-act-vis-feedback]')
@@ -2222,8 +2275,13 @@ document.addEventListener('click', async (e) => {
 })
 document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape') {
+    if (rejectModalJobId) return closeRejectModal()
     if (finishModalOpen) return closeFinishModal()
     return closeDrawer()
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && rejectModalJobId) {
+    e.preventDefault()
+    return submitRejectModal()
   }
   const targetJobId = activeActionJobId()
   // Enter inside custom-option input finishes editing; Cmd/Ctrl+Enter ships batch Send

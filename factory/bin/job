@@ -603,8 +603,8 @@ async function main(argv) {
       const job = resolveJob(args[0]);
       if (!WAITING.has(job.stage)) die(`${job.id} is in ${job.stage}, not waiting`);
       const text = readStdin().trim();
-      if (!text) die("no reason on stdin");
-      fs.writeFileSync(path.join(getJobsDir(), job.id, "rejection.md"), `REJECTED\n\nBy @${operator()}.\n\n${text}\n`, "utf-8");
+      const body = text ? `\n\n${text}\n` : "\n";
+      fs.writeFileSync(path.join(getJobsDir(), job.id, "rejection.md"), `REJECTED\n\nBy @${operator()}.${body}`, "utf-8");
       saveJob(advanceJob(syncJob(job), "rejected"));
       console.log(`${job.id}: rejected`);
     } else if (cmd === "agents" && args.length === 2) {
