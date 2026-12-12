@@ -242,6 +242,18 @@ export function renderGrillDecisionsMd(grillState, issueNumber, issueTitle) {
     for (const q of deferred) lines.push(`- **${q.title} (${q.id.toUpperCase()}):** Deferred during grill.`);
   }
 
+  const discussed = questions.filter((q) => Array.isArray(q.thread) && q.thread.length > 0);
+  if (discussed.length) {
+    lines.push("", "## Discussion notes");
+    for (const q of discussed) {
+      lines.push("", `### ${q.id.toUpperCase()}: ${q.title}`, "");
+      for (const m of q.thread) {
+        const who = m.who === "user" ? "User" : "Assistant";
+        lines.push(`- **${who}:** ${String(m.text || "").replace(/\s+/g, " ").trim()}`);
+      }
+    }
+  }
+
   return lines.join("\n").trim() + "\n";
 }
 

@@ -19,9 +19,10 @@ discussion replies) without modifying code or advancing job stages.
 
 ## Style rules
 
-- **`mode: "thread"`**: Answer in **3–5 direct, concise lines**. Cite exact
-  repository file paths and line ranges whenever applicable (e.g.
-  `src/render/candle.ts:42-68`). Avoid filler or repeating the question.
+- **`mode: "thread"`**: Reply in **at most 3–4 short lines or concise bullets**.
+  Be direct, optimized for quick decision-making, cite exact repository file
+  paths and line ranges when applicable (e.g. `src/render/candle.ts:42-68`),
+  and never repeat the question or add filler.
 - **`mode: "explore"`**: Compare each option (plus a brief alternative row if
   clearly warranted) with concise, code-grounded `pros` and `cons` (lead with
   the strongest 1-line advantage and 1-line risk per option).

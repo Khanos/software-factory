@@ -19,7 +19,7 @@ import {
   WAITING,
 } from "../factory/bin/job";
 import { ensureWatcherRunning, isWatcherLive, parseRunArgv } from "../factory/bin/run";
-import { DecisionSchemaError, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
+import { DecisionSchemaError, renderGrillDecisionsMd, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
 import { drainGlobalRequests, drainJobEvents, hasPendingEvents } from "../factory/lib/events.mjs";
 import { buildStagePrompt } from "../factory/lib/orchestrator.mjs";
 import { discoverTargetRepos, jobWorktreePath, resolveJobsDir, resolveRepoScript } from "../factory/lib/paths.mjs";
@@ -41,10 +41,11 @@ function withTempDir(fn) {
   }
 }
 
-function startDashboard(jobsDir, extraArgs = []) {
+function startDashboard(jobsDir, extraArgs = [], extraEnv = null) {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [DASHBOARD_BIN, "--jobs-dir", jobsDir, "--port", "0", ...extraArgs], {
       stdio: ["ignore", "pipe", "pipe"],
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     });
     let buf = "";
     let errBuf = "";
@@ -235,7 +236,9 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
     fs.writeFileSync(path.join(jobDir, "visual.html"), "<!doctype html><html><body>Demo</body></html>\n");
     fs.writeFileSync(path.join(jobDir, "intake.md"), "DECISION: ACCEPT\n\n## Summary\n- ok\n");
 
-    const { proc, ready } = await startDashboard(jobsDir);
+    const { proc, ready } = await startDashboard(jobsDir, [], {
+      FACTORY_ASK_MOCK_REPLY: "Option A touches src/render/candle.ts:42-68 only; Option B adds save migration.",
+    });
     try {
       const base = ready.url.replace(/\/$/, "");
       const htmlResp = await fetch(`${base}/`);
@@ -246,6 +249,7 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       assert.ok(html.includes("g-why-inline") && html.includes("data-copy-watch") && html.includes("badge-visual") && html.includes("badge-docs") && html.includes("footer-right"));
       assert.ok(html.includes("data-quick-ask") && html.includes("data-use-reply-q") && html.includes("g-scope") && html.includes("g-explore-inline") && html.includes("data-next-open") && html.includes("finish-modal") && html.includes("data-act-preview-ab") && html.includes("data-inbox-filter") && html.includes("listener-pill") && html.includes("data-start-listener"));
       assert.ok(html.includes("reject-modal") && html.includes("data-act-reject-confirm") && html.includes("Reason for rejecting (optional)..."));
+      assert.ok(html.includes("submitDiscussionAsk") && html.includes("data-retry-ask") && html.includes("Thinking…") && html.includes("!e.shiftKey"));
       assert.ok(!html.includes("prompt("));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
@@ -267,13 +271,21 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       const g2 = await (await fetch(`${base}/api/jobs/001-demo/grill`)).json();
       assert.equal(g2.listener_active, true);
 
-      const badAsk = await fetch(`${base}/api/jobs/001-demo/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: "q1" }) });
+      const badAsk = await fetch(`${base}/api/jobs/001-demo/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ card_id: "q1" }) });
       assert.equal(badAsk.status, 400);
-      const okAsk = await (await fetch(`${base}/api/jobs/001-demo/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: "q1", text: "Which files do A vs B touch?" }) })).json();
+      const okAsk = await (await fetch(`${base}/api/jobs/001-demo/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ card_id: "q1", question: "Which files do A vs B touch?" }),
+      })).json();
       assert.equal(okAsk.ok, true);
-      const evLines = fs.readFileSync(path.join(jobDir, "events.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
-      assert.equal(evLines[0].actions[0].type, "thread");
-      assert.equal(evLines[0].actions[0].q, "q1");
+      assert.equal(okAsk.card_id, "q1");
+      assert.ok(okAsk.reply.includes("src/render/candle.ts:42-68"));
+      assert.equal(okAsk.thread.length, 2);
+      const savedGrill = JSON.parse(fs.readFileSync(path.join(jobDir, "grill.json"), "utf-8"));
+      assert.equal(savedGrill.questions[0].thread.length, 2);
+      const decisionsMd = renderGrillDecisionsMd(savedGrill, null, "Demo");
+      assert.ok(decisionsMd.includes("## Discussion notes") && decisionsMd.includes("src/render/candle.ts:42-68"));
 
       const draftPayload = { answers: { q1: { kind: "option", option: "A" } }, freeText: {}, threads: { q1: "why?" }, visualFeedback: "" };
       await fetch(`${base}/api/jobs/001-demo/drafts`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draftPayload) });
@@ -450,6 +462,55 @@ test("reject flow: works both with and without a reason (events + job CLI)", asy
       const rejMd = fs.readFileSync(path.join(jdir, "rejection.md"), "utf-8");
       assert.ok(rejMd.startsWith("REJECTED"));
       if (reason) assert.ok(rejMd.includes(reason));
+    }
+  });
+});
+
+test("discussion ask error and retry: returns 502 without duplicating user message on retry", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "001-chat");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ id: "001-chat", issue: null, title: "Chat", stage: "grill", round: 0, events_handled: 0 }));
+    fs.writeFileSync(
+      path.join(jobDir, "grill.json"),
+      JSON.stringify({ agent: { status: "waiting", handled: 0 }, terms: [], visual: null, questions: [{ id: "q1", title: "Glow", status: "open", options: [], thread: [] }], superseded: [] }),
+    );
+
+    // 1. Simulated error
+    const errSrv = await startDashboard(jobsDir, [], { FACTORY_ASK_MOCK_ERROR: "provider timeout" });
+    try {
+      const base = errSrv.ready.url.replace(/\/$/, "");
+      const res = await fetch(`${base}/api/jobs/001-chat/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ card_id: "q1", question: "What is the rollback risk?" }),
+      });
+      assert.equal(res.status, 502);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+      assert.ok(body.error.includes("provider timeout"));
+    } finally {
+      errSrv.proc.kill();
+    }
+
+    // 2. Retry succeeds without duplicating the user message
+    const okSrv = await startDashboard(jobsDir, [], { FACTORY_ASK_MOCK_REPLY: "Low risk: revert single commit in src/glow.ts:12-30." });
+    try {
+      const base = okSrv.ready.url.replace(/\/$/, "");
+      const res = await fetch(`${base}/api/jobs/001-chat/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ card_id: "q1", question: "What is the rollback risk?" }),
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.thread.length, 2);
+      assert.equal(body.thread[0].who, "user");
+      assert.equal(body.thread[1].who, "agent");
+    } finally {
+      okSrv.proc.kill();
     }
   });
 });

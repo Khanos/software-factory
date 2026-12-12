@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -174,6 +175,84 @@ function readBody(req) {
     });
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
     req.on("error", reject);
+  });
+}
+
+function runExploreThreadAsync({ factoryHome, jobsDir, jobDir, cardId, question, cardContext, history, timeoutMs = 90000 }) {
+  if (process.env.FACTORY_ASK_MOCK_ERROR) {
+    return Promise.reject(new Error(process.env.FACTORY_ASK_MOCK_ERROR));
+  }
+  if (process.env.FACTORY_ASK_MOCK_REPLY !== undefined) {
+    return Promise.resolve(String(process.env.FACTORY_ASK_MOCK_REPLY));
+  }
+  return new Promise((resolve, reject) => {
+    const workerScript = `
+      import fs from "node:fs";
+      import path from "node:path";
+      import { pathToFileURL } from "node:url";
+      const payload = JSON.parse(fs.readFileSync(0, "utf-8"));
+      const { factoryHome, jobsDir, jobDir, cardId, question, cardContext, history } = payload;
+      const { probeProviders } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "probe.mjs")).href);
+      const { executeStage } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "orchestrator.mjs")).href);
+      const { extractExploreBlock } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "decisions.mjs")).href);
+      const config = JSON.parse(fs.readFileSync(path.join(factoryHome, "factory", "config.json"), "utf-8"));
+      const job = JSON.parse(fs.readFileSync(path.join(jobDir, "job.json"), "utf-8"));
+      const availability = await probeProviders(config, { cachePath: path.join(jobsDir, ".probe-cache.json") });
+      const [report] = executeStage({
+        repo: factoryHome,
+        config,
+        availability,
+        job,
+        jobDir,
+        role: "explore",
+        outputFile: "explore.md",
+        profile: config.default_profile || "balanced",
+        extraContext: { mode: "thread", q: cardId, text: question, card: cardContext, history },
+      });
+      const parsed = extractExploreBlock(report);
+      if (!parsed || !parsed.reply) throw new Error("explore returned empty reply");
+      process.stdout.write(JSON.stringify({ reply: parsed.reply }));
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", workerScript], {
+      cwd: factoryHome,
+      env: { ...process.env, FACTORY_HOME: factoryHome, FACTORY_JOBS_DIR: jobsDir },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill("SIGTERM"); } catch {}
+      const err = new Error("explore request timed out");
+      err.code = "TIMEOUT";
+      reject(err);
+    }, timeoutMs);
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        return reject(new Error((stderr || stdout || `explore exited ${code}`).trim()));
+      }
+      try {
+        const data = JSON.parse(stdout.trim());
+        if (!data.reply) return reject(new Error("explore returned empty reply"));
+        resolve(String(data.reply));
+      } catch (err) {
+        reject(new Error(`invalid explore response: ${err.message}`));
+      }
+    });
+    child.stdin.end(JSON.stringify({ factoryHome, jobsDir, jobDir, cardId, question, cardContext, history }));
   });
 }
 
@@ -348,20 +427,59 @@ function startServer(opts) {
       } catch (err) {
         return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
       }
-      const q = typeof body?.q === "string" ? body.q.trim() : "";
-      const text = typeof body?.text === "string" ? body.text.trim() : "";
-      if (!q || !text) {
-        return sendJson(res, 400, { error: "q and text are required" });
+      const cardId = typeof (body?.card_id ?? body?.q) === "string" ? String(body.card_id ?? body.q).trim() : "";
+      const question = typeof (body?.question ?? body?.text) === "string" ? String(body.question ?? body.text).trim() : "";
+      if (!cardId || !question) {
+        return sendJson(res, 400, { error: "card_id and question are required" });
       }
-      const eventsPath = path.join(dir, "events.jsonl");
-      const seq = nextEventSeq(eventsPath);
-      const at = new Date().toISOString();
-      fs.appendFileSync(
-        eventsPath,
-        JSON.stringify({ type: "send", seq, at, job: jobId, actions: [{ q, type: "thread", text }] }) + "\n",
-        "utf-8",
-      );
-      return sendJson(res, 200, { ok: true, seq, q, text });
+      const now = new Date().toISOString();
+      const state = loadGrillState(dir);
+      state.questions = state.questions || [];
+      let card = state.questions.find((item) => item.id === cardId);
+      if (!card) {
+        card = { id: cardId, title: cardId.toUpperCase(), status: "open", options: [], thread: [] };
+        state.questions.push(card);
+      }
+      card.thread = card.thread || [];
+      const lastMsg = card.thread[card.thread.length - 1];
+      if (!(lastMsg && lastMsg.who === "user" && lastMsg.text === question)) {
+        card.thread.push({ who: "user", text: question, at: now });
+        saveGrillState(dir, state);
+      }
+      const cardContext = {
+        id: card.id,
+        title: card.title,
+        body: card.body || "",
+        options: (card.options || []).map((o) => ({ k: o.k, text: o.text })),
+      };
+      const history = card.thread.slice(-10);
+      const timeoutMs = Number(process.env.FACTORY_ASK_TIMEOUT_MS || 90000);
+      try {
+        const reply = await runExploreThreadAsync({
+          factoryHome: FACTORY_HOME,
+          jobsDir: opts.jobsDir,
+          jobDir: dir,
+          cardId,
+          question,
+          cardContext,
+          history,
+          timeoutMs,
+        });
+        const fresh = loadGrillState(dir);
+        fresh.questions = fresh.questions || [];
+        let freshCard = fresh.questions.find((item) => item.id === cardId);
+        if (!freshCard) {
+          freshCard = { id: cardId, title: card.title, status: "open", options: [], thread: [] };
+          fresh.questions.push(freshCard);
+        }
+        freshCard.thread = freshCard.thread || [];
+        freshCard.thread.push({ who: "agent", text: reply, at: new Date().toISOString() });
+        saveGrillState(dir, fresh);
+        return sendJson(res, 200, { ok: true, card_id: cardId, question, reply, thread: freshCard.thread });
+      } catch (err) {
+        const status = err?.code === "TIMEOUT" ? 504 : 502;
+        return sendJson(res, status, { ok: false, error: err.message || "explore failed", card_id: cardId, question });
+      }
     }
 
     if (req.method === "POST" && sub === "events") {

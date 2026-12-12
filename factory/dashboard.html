@@ -488,8 +488,108 @@
     padding: 4px 10px; font-size: 11.5px; color: var(--muted); cursor: pointer; text-align: left;
   }
   .quick-chip:hover { border-color: var(--accent); color: var(--text); }
-  .use-reply-btn { margin-top: 6px; font-size: 11px; padding: 3px 8px; color: var(--muted); }
+  .use-reply-btn { font-size: 11px; padding: 3px 9px; color: var(--muted); border-radius: 999px; }
   .use-reply-btn:hover { color: var(--text); border-color: var(--accent); }
+  #delib-side-discussion { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .chat-header {
+    padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-shrink: 0;
+  }
+  .chat-header-q { font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+  .chat-header-t { font-family: var(--serif); font-size: 15.5px; font-weight: 500; line-height: 1.3; color: var(--text); }
+  .chat-scroll {
+    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0;
+  }
+  .chat-empty {
+    margin: auto 0; text-align: center; padding: 24px 12px; color: var(--muted); font-size: 13px; line-height: 1.5;
+  }
+  .chat-row { display: flex; gap: 8px; align-items: flex-end; max-width: 92%; }
+  .chat-row.user { align-self: flex-end; flex-direction: row-reverse; max-width: 84%; }
+  .chat-row.agent, .chat-row.thinking, .chat-row.err { align-self: flex-start; }
+  .chat-avatar {
+    width: 24px; height: 24px; border-radius: 50%; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    color: var(--accent);
+  }
+  .chat-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .chat-row.user .chat-col { align-items: flex-end; }
+  .chat-meta { font-family: var(--mono); font-size: 10px; color: var(--faint); padding: 0 4px; }
+  .chat-bubble {
+    padding: 10px 13px; font-size: 13px; line-height: 1.55; word-break: break-word;
+    border: 1px solid var(--line);
+  }
+  .chat-row.user .chat-bubble {
+    background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+    border-radius: 14px 14px 4px 14px; color: var(--text);
+  }
+  .chat-row.agent .chat-bubble, .chat-row.thinking .chat-bubble {
+    background: var(--panel); border-radius: 14px 14px 14px 4px; color: var(--text);
+  }
+  .chat-row.err .chat-bubble {
+    background: var(--careful-soft); border-color: var(--careful-line);
+    border-radius: 14px 14px 14px 4px; color: var(--human);
+  }
+  .chat-bubble code {
+    font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 4px;
+    background: color-mix(in srgb, var(--bg) 80%, transparent); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+    color: var(--accent);
+  }
+  .chat-bubble-foot {
+    margin-top: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+    display: flex; align-items: center; justify-content: flex-start; gap: 6px;
+  }
+  .chat-composer {
+    padding: 10px 14px 12px; border-top: 1px solid var(--line); background: var(--panel); flex-shrink: 0;
+  }
+  .drawer-chat {
+    margin-top: 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--bg); overflow: hidden; display: flex; flex-direction: column;
+  }
+  .drawer-chat .chat-scroll { max-height: 280px; padding: 12px; gap: 10px; }
+  .drawer-chat .chat-composer { padding: 8px 10px; background: var(--panel); }
+  .chat-composer .t-row { margin-top: 0; align-items: center; }
+  .chat-composer .t-in {
+    border-radius: 999px; padding: 8px 14px; background: var(--bg); font-size: 13px;
+  }
+  .chat-composer .t-in:focus { outline: none; border-color: var(--accent); }
+  .chat-send-btn {
+    border-radius: 999px; padding: 7px 14px; min-width: 58px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .typing-wrap { display: flex; align-items: center; gap: 10px; }
+  .typing-dots { display: inline-flex; gap: 4px; align-items: center; height: 14px; }
+  .typing-dots span {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+    animation: chatBounce 1.2s ease-in-out infinite;
+  }
+  .typing-dots span:nth-child(2) { animation-delay: .16s; }
+  .typing-dots span:nth-child(3) { animation-delay: .32s; }
+  @keyframes chatBounce {
+    0%, 60%, 100% { transform: translateY(0); opacity: .35; }
+    30% { transform: translateY(-4px); opacity: 1; }
+  }
+  .typing-status { font-size: 12.5px; color: var(--muted); }
+  .spinner {
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--on-fill) 35%, transparent);
+    border-top-color: currentColor; animation: spin .75s linear infinite; display: inline-block;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .ai-working-bar {
+    display: flex; align-items: center; gap: 10px; padding: 9px 14px; margin-bottom: 16px;
+    border-radius: 9px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+    font-size: 13px; color: var(--text); position: relative; overflow: hidden;
+  }
+  .ai-working-bar::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    background-size: 50% 100%; animation: shimmer 1.4s linear infinite;
+  }
+  @keyframes shimmer { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+  .ai-working-bar .ai-sec { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .listener-pill {
     display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11.5px;
     padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--muted);
@@ -743,6 +843,7 @@ const QUICK_PROMPTS = [
 const stagedAnswers = new Map() // qid -> { kind, option?, options?, text? }
 const draftFreeText = new Map() // qid -> raw unstaged text
 const draftThreads = new Map() // qid -> unsent thread note
+const pendingAskByQ = new Map() // qid -> { question, loading, error }
 let draftVisualFeedback = ''
 
 const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
@@ -1168,7 +1269,7 @@ function setMainTab(tab) {
 function setSideTab(tab) {
   sideTab = tab
   document.querySelectorAll('[data-side-tab]').forEach((b) => b.classList.toggle('on', b.dataset.sideTab === tab))
-  $('delib-side-discussion').style.display = tab === 'discussion' ? '' : 'none'
+  $('delib-side-discussion').style.display = tab === 'discussion' ? 'flex' : 'none'
   $('delib-side-visual').style.display = tab === 'visual' ? '' : 'none'
   $('delib-side-docs').style.display = tab === 'docs' ? '' : 'none'
 }
@@ -1185,7 +1286,97 @@ function delibCardsKey(job, grill, qs) {
     focusedCardIdx,
     activeCustomQid,
     confirmFinish,
+    pendingAsk: [...pendingAskByQ.entries()],
   })
+}
+
+function askPhaseLabel(startedAt) {
+  const sec = Math.max(0, Math.floor((Date.now() - (startedAt || Date.now())) / 1000))
+  const phase = sec < 3
+    ? 'Thinking… reading codebase context'
+    : sec < 8
+      ? 'Thinking… inspecting relevant files & symbols'
+      : 'Thinking… drafting concise answer'
+  return `${phase} · ${sec}s`
+}
+
+function formatChatTime(iso) {
+  if (!iso) return ''
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  } catch { return '' }
+}
+
+function formatChatText(text) {
+  return inline(text).replace(
+    /(^|[\s(])((?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+(?::\d+(?:-\d+)?)?)/g,
+    '$1<code>$2</code>',
+  )
+}
+
+function renderWorkingBanner(working, workingSec, grill) {
+  if (!working) return ''
+  const label = grill?.visual?.drawing
+    ? 'AI is updating your decision tree & visual preview…'
+    : 'AI is analyzing your answers & preparing the next step…'
+  return `<div class="ai-working-bar"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${esc(label)}</span><span class="ai-sec">${workingSec}s</span></div>`
+}
+
+function renderChatBubblesHtml(q, { showUseAsCustom = false } = {}) {
+  const pendingAsk = pendingAskByQ.get(q.id) || null
+  const threadList = q.thread || []
+  const lastPersisted = threadList[threadList.length - 1]
+  const showOptimisticUser = Boolean(pendingAsk && !(lastPersisted && lastPersisted.who === 'user' && lastPersisted.text === pendingAsk.question))
+  const bubbles = threadList.map((m, mIdx) => {
+    const isUser = m.who === 'user'
+    const ts = formatChatTime(m.at)
+    const meta = `${isUser ? 'You' : 'Assistant'}${ts ? ` · ${ts}` : ''}`
+    if (isUser) {
+      return `<div class="chat-row user"><div class="chat-col"><div class="chat-meta">${esc(meta)}</div><div class="chat-bubble">${formatChatText(m.text)}</div></div></div>`
+    }
+    const foot = showUseAsCustom
+      ? `<div class="chat-bubble-foot"><button type="button" class="btn use-reply-btn" data-use-reply-q="${esc(q.id)}" data-use-reply-idx="${mIdx}">Use as custom option</button></div>`
+      : ''
+    return `<div class="chat-row agent">
+      <span class="chat-avatar" aria-hidden="true">AI</span>
+      <div class="chat-col">
+        <div class="chat-meta">${esc(meta)}</div>
+        <div class="chat-bubble">
+          <div>${formatChatText(m.text)}</div>
+          ${foot}
+        </div>
+      </div>
+    </div>`
+  })
+  if (showOptimisticUser) {
+    bubbles.push(`<div class="chat-row user"><div class="chat-col"><div class="chat-meta">You · now</div><div class="chat-bubble">${formatChatText(pendingAsk.question)}</div></div></div>`)
+  }
+  if (pendingAsk?.loading) {
+    bubbles.push(`<div class="chat-row thinking">
+      <span class="chat-avatar" aria-hidden="true">AI</span>
+      <div class="chat-col">
+        <div class="chat-meta">Assistant</div>
+        <div class="chat-bubble">
+          <div class="typing-wrap">
+            <span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="typing-status" data-ask-status="${esc(q.id)}">${esc(askPhaseLabel(pendingAsk.startedAt))}</span>
+          </div>
+        </div>
+      </div>
+    </div>`)
+  } else if (pendingAsk?.error) {
+    bubbles.push(`<div class="chat-row err">
+      <span class="chat-avatar" aria-hidden="true">!</span>
+      <div class="chat-col">
+        <div class="chat-meta">Error</div>
+        <div class="chat-bubble">
+          <div>${esc(pendingAsk.error)}</div>
+          <div class="chat-bubble-foot"><button type="button" class="btn" data-retry-ask="${esc(q.id)}">Retry</button></div>
+        </div>
+      </div>
+    </div>`)
+  }
+  return { bubbles, pendingAsk, threadList }
 }
 
 function renderDelibActions(job, grill, qs) {
@@ -1374,7 +1565,7 @@ function renderDelibCards(job, grill, { force = false } = {}) {
       })()
       const showPreviewAb = isUiQuestion(job, q)
 
-      $('delib-cards').innerHTML = `${note}${working ? `<p class="g-body">Working · ${workingSec}s…</p>` : ''}
+      $('delib-cards').innerHTML = `${note}${renderWorkingBanner(working, workingSec, grill)}
         <div class="g-card ${isPicked ? 'picked' : ''}">
           <div class="g-crumb">
             <span>${esc(q.id.toUpperCase())}</span>
@@ -1402,31 +1593,33 @@ function renderDelibCards(job, grill, { force = false } = {}) {
           </div>
         </div>`
 
-      // 3. Right Discussion pane: Explore pros/cons table + per-question thread + quick chips
+      // 3. Right Discussion pane: conversation-style chat layout + animated AI status
       const threadDraft = draftThreads.get(q.id) || ''
       const exploreHtml = q.explore?.rows?.length
-        ? `<div class="kbd-hint" style="text-transform:uppercase;margin-bottom:4px">Pros &amp; cons (${esc(q.id.toUpperCase())})</div>
-           <table class="procon"><tr><th></th><th>Pros</th><th>Cons</th></tr>${q.explore.rows.map((r) => `<tr><td class="k">${esc(r.option)}</td><td><ul>${(r.pros || []).map((p) => `<li>${inline(p)}</li>`).join('')}</ul></td><td><ul>${(r.cons || []).map((c) => `<li>${inline(c)}</li>`).join('')}</ul></td></tr>`).join('')}</table>`
+        ? `<div style="margin-bottom:4px"><div class="kbd-hint" style="text-transform:uppercase;margin-bottom:4px">Pros &amp; cons (${esc(q.id.toUpperCase())})</div>
+           <table class="procon"><tr><th></th><th>Pros</th><th>Cons</th></tr>${q.explore.rows.map((r) => `<tr><td class="k">${esc(r.option)}</td><td><ul>${(r.pros || []).map((p) => `<li>${inline(p)}</li>`).join('')}</ul></td><td><ul>${(r.cons || []).map((c) => `<li>${inline(c)}</li>`).join('')}</ul></td></tr>`).join('')}</table></div>`
         : ''
-      const threadList = q.thread || []
-      const threadHtml = threadList.map((m, mIdx) => {
-        const useBtn = m.who !== 'user'
-          ? `<div><button type="button" class="btn use-reply-btn" data-use-reply-q="${esc(q.id)}" data-use-reply-idx="${mIdx}">Use as custom option</button></div>`
-          : ''
-        return `<div class="t-msg" style="padding:10px 0;border-top:1px solid var(--line)"><strong>${esc(m.who)}</strong><div>${inline(m.text)}</div>${useBtn}</div>`
-      }).join('')
-        || '<p class="q-body">No discussion on this question yet. Ask anything below — replies cite real codebase files.</p>'
-      const quickChipsHtml = threadList.length === 0
-        ? `<div class="quick-chips">${QUICK_PROMPTS.map((p) => `<button type="button" class="quick-chip" data-quick-ask="${esc(q.id)}" data-quick-text="${esc(p)}" ${working ? 'disabled' : ''}>${esc(p)}</button>`).join('')}</div>`
+      const { bubbles, pendingAsk, threadList } = renderChatBubblesHtml(q, { showUseAsCustom: true })
+      const threadHtml = bubbles.join('')
+        || '<div class="chat-empty">Ask anything about the codebase for this decision.<br>Replies cite real file paths and line ranges.</div>'
+      const quickChipsHtml = (threadList.length === 0 && !pendingAsk)
+        ? `<div class="quick-chips" style="margin:0 0 8px">${QUICK_PROMPTS.map((p) => `<button type="button" class="quick-chip" data-quick-ask="${esc(q.id)}" data-quick-text="${esc(p)}" ${pendingAsk?.loading ? 'disabled' : ''}>${esc(p)}</button>`).join('')}</div>`
         : ''
       $('delib-side-discussion').innerHTML = `
-        <div style="font-family:var(--serif);font-size:16px;margin-bottom:10px">${esc(q.id.toUpperCase())}: ${esc(q.title)}</div>
-        ${exploreHtml}
-        <div>${threadHtml}</div>
-        ${quickChipsHtml}
-        <div class="t-row" style="margin-top:8px">
-          <input class="t-in" data-thread-draft="${esc(q.id)}" id="delib-thread-in-${esc(q.id)}" value="${esc(threadDraft)}" placeholder="Ask about ${esc(q.id.toUpperCase())}…">
-          <button class="btn" data-act-thread="${esc(q.id)}" data-thread-prefix="delib-thread-in-" ${working ? 'disabled' : ''}>Ask</button>
+        <div class="chat-header">
+          <div class="chat-header-q">${esc(q.id.toUpperCase())} · Discussion</div>
+          <div class="chat-header-t">${esc(q.title)}</div>
+        </div>
+        <div class="chat-scroll" id="chat-scroll-pane">
+          ${exploreHtml}
+          ${threadHtml}
+        </div>
+        <div class="chat-composer">
+          ${quickChipsHtml}
+          <div class="t-row">
+            <input class="t-in" data-thread-draft="${esc(q.id)}" id="delib-thread-in-${esc(q.id)}" value="${esc(threadDraft)}" placeholder="Ask about ${esc(q.id.toUpperCase())}… (Enter to send)" ${pendingAsk?.loading ? 'disabled' : ''}>
+            <button class="btn primary chat-send-btn" data-act-thread="${esc(q.id)}" data-thread-prefix="delib-thread-in-" ${pendingAsk?.loading ? 'disabled' : ''}>${pendingAsk?.loading ? '<span class="spinner" aria-label="Sending"></span>' : 'Ask'}</button>
+          </div>
         </div>`
     }
   }
@@ -1663,14 +1856,68 @@ async function postEvents(jobId, actions) {
 }
 
 async function askQuestion(jobId, qid, text) {
-  if (listenerActive === false) showPausedNotice()
   const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/ask`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ q: qid, text }),
+    body: JSON.stringify({ card_id: qid, question: text }),
   })
-  if (!res.ok) throw new Error(`Ask failed: HTTP ${res.status}`)
-  return res.json()
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `Ask failed: HTTP ${res.status}`)
+  return data
+}
+
+function scrollDiscussionToBottom() {
+  const pane = $('chat-scroll-pane') || $('delib-side-discussion')
+  if (pane) pane.scrollTop = pane.scrollHeight
+}
+
+setInterval(() => {
+  for (const [qid, info] of pendingAskByQ.entries()) {
+    if (!info?.loading) continue
+    const el = document.querySelector(`[data-ask-status="${CSS.escape(qid)}"]`)
+    if (el) el.textContent = askPhaseLabel(info.startedAt)
+  }
+}, 1000)
+
+async function submitDiscussionAsk(jobId, qid, rawText, inputEl = null) {
+  const text = String(rawText || '').trim()
+  if (!jobId || !qid || !text) return
+  if (pendingAskByQ.get(qid)?.loading) return
+  if (inputEl) inputEl.value = ''
+  draftThreads.delete(qid)
+  scheduleSaveDrafts(jobId)
+  pendingAskByQ.set(qid, { question: text, loading: true, error: null, startedAt: Date.now() })
+  const rerenderChatViews = () => {
+    const dJob = jobs.find((j) => j.id === selectedDelibJobId)
+    if (dJob) {
+      renderDelibCards(dJob, delibGrill, { force: true })
+      scrollDiscussionToBottom()
+    }
+    if (openJobId) {
+      const mJob = jobs.find((j) => j.id === openJobId)
+      if (mJob) {
+        renderDecisionsPane(mJob, currentGrill)
+        const dScroll = document.querySelector(`[data-drawer-chat="${CSS.escape(qid)}"]`)
+        if (dScroll) dScroll.scrollTop = dScroll.scrollHeight
+      }
+    }
+  }
+  rerenderChatViews()
+  try {
+    const data = await askQuestion(jobId, qid, text)
+    pendingAskByQ.delete(qid)
+    if (Array.isArray(data.thread)) {
+      const dq = delibGrill?.questions?.find((x) => x.id === qid)
+      if (dq) dq.thread = data.thread
+      const mq = currentGrill?.questions?.find((x) => x.id === qid)
+      if (mq) mq.thread = data.thread
+    }
+    rerenderChatViews()
+    return poll()
+  } catch (err) {
+    pendingAskByQ.set(qid, { question: text, loading: false, error: err.message || 'Request failed' })
+    rerenderChatViews()
+  }
 }
 
 function setWsTab(tab) {
@@ -1704,7 +1951,11 @@ function renderDecisionsPane(job, grill) {
     const exploreHtml = q.explore?.rows?.length
       ? `<table class="explore-tbl"><tr><th>Option</th><th>Pros</th><th>Cons</th></tr>${q.explore.rows.map((r) => `<tr><td>${esc(r.option)}</td><td>${esc((r.pros || []).join('; '))}</td><td>${esc((r.cons || []).join('; '))}</td></tr>`).join('')}</table>`
       : ''
-    const threadHtml = (q.thread || []).map((m) => `<div class="t-msg"><strong>${esc(m.who)}</strong>${inline(m.text)}</div>`).join('')
+    const { bubbles, pendingAsk } = renderChatBubblesHtml(q, { showUseAsCustom: false })
+    const threadDraft = draftThreads.get(q.id) || ''
+    const chatBody = bubbles.length
+      ? `<div class="chat-scroll" data-drawer-chat="${esc(q.id)}">${bubbles.join('')}</div>`
+      : ''
     return `<div class="q-card">
       <div class="q-head">
         <span class="q-id">${esc(q.id)} · ${esc(staged ? 'staged' : (q.status || 'open'))}</span>
@@ -1720,11 +1971,13 @@ function renderDecisionsPane(job, grill) {
         <button class="btn" data-act-defer="${esc(q.id)}" ${working ? 'disabled' : ''}>Defer</button>
         ${q.status === 'answered' ? `<button class="btn" data-act-reopen="${esc(q.id)}" ${working ? 'disabled' : ''}>Reopen</button>` : ''}
       </div>
-      <div class="thread-box">
-        ${threadHtml}
-        <div class="t-row">
-          <input class="t-in" id="thread-in-${esc(q.id)}" placeholder="Ask a follow-up on ${esc(q.id)}…">
-          <button class="btn" data-act-thread="${esc(q.id)}" ${working ? 'disabled' : ''}>Ask</button>
+      <div class="drawer-chat">
+        ${chatBody}
+        <div class="chat-composer">
+          <div class="t-row">
+            <input class="t-in" data-thread-draft="${esc(q.id)}" id="thread-in-${esc(q.id)}" value="${esc(threadDraft)}" placeholder="Ask a follow-up on ${esc(q.id.toUpperCase())}… (Enter to send)" ${pendingAsk?.loading ? 'disabled' : ''}>
+            <button class="btn primary chat-send-btn" data-act-thread="${esc(q.id)}" ${pendingAsk?.loading ? 'disabled' : ''}>${pendingAsk?.loading ? '<span class="spinner" aria-label="Sending"></span>' : 'Ask'}</button>
+          </div>
         </div>
       </div>
     </div>`
@@ -1746,7 +1999,10 @@ function renderDecisionsPane(job, grill) {
            <button class="btn danger" data-act-reject ${working ? 'disabled' : ''}>Reject</button>`
         : ''
 
-  $('d-decisions').innerHTML = `${note}${working ? '<p class="q-body">Agent is working…</p>' : ''}${cardsHtml}${useApi && stageControls ? `<div class="action-bar">${stageControls}</div>` : ''}`
+  const workingSec = working && grill?.agent?.since
+    ? Math.max(0, Math.floor((Date.now() - new Date(grill.agent.since).getTime()) / 1000))
+    : 0
+  $('d-decisions').innerHTML = `${note}${renderWorkingBanner(working, workingSec, grill)}${cardsHtml}${useApi && stageControls ? `<div class="action-bar">${stageControls}</div>` : ''}`
 }
 
 let lastVisualKey = ''
@@ -2088,8 +2344,14 @@ document.addEventListener('click', async (e) => {
   }
   const quickAskEl = e.target.closest('[data-quick-ask]')
   if (quickAskEl && activeActionJobId()) {
-    await askQuestion(activeActionJobId(), quickAskEl.dataset.quickAsk, quickAskEl.dataset.quickText)
-    return poll()
+    return submitDiscussionAsk(activeActionJobId(), quickAskEl.dataset.quickAsk, quickAskEl.dataset.quickText)
+  }
+  const retryAskEl = e.target.closest('[data-retry-ask]')
+  if (retryAskEl && activeActionJobId()) {
+    const qid = retryAskEl.dataset.retryAsk
+    const pending = pendingAskByQ.get(qid)
+    if (pending?.question) return submitDiscussionAsk(activeActionJobId(), qid, pending.question)
+    return
   }
   if (e.target.id === 'finish-modal') {
     closeFinishModal()
@@ -2219,11 +2481,7 @@ document.addEventListener('click', async (e) => {
     const input = $(`${prefix}${qid}`)
     const text = input?.value?.trim()
     if (!text) return
-    input.value = ''
-    draftThreads.delete(qid)
-    scheduleSaveDrafts(targetJobId)
-    await askQuestion(targetJobId, qid, text)
-    return poll()
+    return submitDiscussionAsk(targetJobId, qid, text, input)
   }
   if (targetJobId && e.target.closest('[data-act-finish]')) {
     openFinishModal()
@@ -2284,6 +2542,14 @@ document.addEventListener('keydown', async (e) => {
     return submitRejectModal()
   }
   const targetJobId = activeActionJobId()
+  // Enter (without Shift) inside Discussion chat input sends immediately and never triggers global card shortcuts
+  const threadKeyEl = e.target?.closest?.('[data-thread-draft]')
+  if (threadKeyEl && e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && targetJobId) {
+    e.preventDefault()
+    e.stopPropagation()
+    const qid = threadKeyEl.dataset.threadDraft
+    return submitDiscussionAsk(targetJobId, qid, threadKeyEl.value, threadKeyEl)
+  }
   // Enter inside custom-option input finishes editing; Cmd/Ctrl+Enter ships batch Send
   const freeKeyEl = e.target?.closest?.('[data-free-q]')
   if (freeKeyEl && e.key === 'Enter' && targetJobId) {
