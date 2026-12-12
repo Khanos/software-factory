@@ -19,6 +19,8 @@ import {
   WAITING,
 } from "../factory/bin/job";
 import { ensureWatcherRunning, isWatcherLive, parseRunArgv } from "../factory/bin/run";
+import { appendActivity, maybeRotateActivity, readActivityChunk } from "../factory/lib/activity.mjs";
+import { parseInvocationResult, summarizeStreamLine } from "../factory/lib/adapters.mjs";
 import { DecisionSchemaError, renderGrillDecisionsMd, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
 import { drainGlobalRequests, drainJobEvents, hasPendingEvents } from "../factory/lib/events.mjs";
 import { buildStagePrompt } from "../factory/lib/orchestrator.mjs";
@@ -250,6 +252,7 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       assert.ok(html.includes("data-quick-ask") && html.includes("data-use-reply-q") && html.includes("g-scope") && html.includes("g-explore-inline") && html.includes("data-next-open") && html.includes("finish-modal") && html.includes("data-act-preview-ab") && html.includes("data-inbox-filter") && html.includes("listener-pill") && html.includes("data-start-listener"));
       assert.ok(html.includes("reject-modal") && html.includes("data-act-reject-confirm") && html.includes("Reason for rejecting (optional)..."));
       assert.ok(html.includes("submitDiscussionAsk") && html.includes("data-retry-ask") && html.includes("Thinking…") && html.includes("!e.shiftKey"));
+      assert.ok(html.includes('data-side-tab="terminal"') && html.includes("badge-terminal") && html.includes("btn-term-jump") && html.includes("stripAnsi"));
       assert.ok(!html.includes("prompt("));
 
       const visResp = await fetch(`${base}/api/jobs/001-demo/visual`);
@@ -511,6 +514,68 @@ test("discussion ask error and retry: returns 502 without duplicating user messa
       assert.equal(body.thread[1].who, "agent");
     } finally {
       okSrv.proc.kill();
+    }
+  });
+});
+
+test("live terminal: activity.jsonl offset/rotation, adapters stream-json/summarize, and GET /api/jobs/:id/terminal", async () => {
+  // 1. adapters: stream-json parsing & Codex line summarization
+  const claudeStream = [
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "src/app.ts" } }] } }),
+    JSON.stringify({ type: "result", result: "# Report\n\n## Summary\n- ok\n", usage: { input_tokens: 100, output_tokens: 40 } }),
+  ].join("\n");
+  const parsedClaude = parseInvocationResult({ kind: "claude-cli" }, 0, claudeStream, "");
+  assert.equal(parsedClaude.ok, true);
+  assert.equal(parsedClaude.usage.input_tokens, 100);
+  assert.equal(
+    summarizeStreamLine("codex-cli", "stdout", JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "npm test" } })),
+    "$ npm test",
+  );
+  assert.equal(
+    summarizeStreamLine("claude-cli", "stdout", JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "src/app.ts" } }] } })),
+    "tool: Read (src/app.ts)",
+  );
+  assert.equal(
+    summarizeStreamLine("codex-cli", "stdout", JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ report: "# Decision assistant\n\n## Summary\n- ok" }) } })),
+    "report ready: Decision assistant",
+  );
+
+  // 2. activity.mjs & HTTP /api/jobs/:id/terminal
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "001-term");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ id: "001-term", issue: null, title: "Term", stage: "grill", round: 0, events_handled: 0 }));
+
+    appendActivity(jobDir, { run: "r1", role: "builder", provider: "codex/default", pid: process.pid, type: "start", cmd: "codex exec" });
+    appendActivity(jobDir, { run: "r1", role: "builder", stream: "stdout", type: "line", text: "$ npm test" });
+
+    const c1 = readActivityChunk(jobDir, { tailBytes: 4096 });
+    assert.equal(c1.entries.length, 2);
+    assert.equal(c1.active_runs.length, 1);
+    assert.equal(c1.active_runs[0].role, "builder");
+
+    const srv = await startDashboard(jobsDir);
+    try {
+      const base = srv.ready.url.replace(/\/$/, "");
+      const t1 = await (await fetch(`${base}/api/jobs/001-term/terminal?tail=4096`)).json();
+      assert.equal(t1.entries.length, 2);
+      assert.equal(t1.active_runs.length, 1);
+
+      appendActivity(jobDir, { run: "r1", role: "builder", type: "end", exit_code: 0, duration_ms: 1200 });
+      const t2 = await (await fetch(`${base}/api/jobs/001-term/terminal?offset=${t1.offset}`)).json();
+      assert.equal(t2.entries.length, 1);
+      assert.equal(t2.entries[0].type, "end");
+      assert.equal(t2.active_runs.length, 0);
+      assert.equal(t2.reset, false);
+
+      // Rotation / truncation triggers reset: true when client offset > file size
+      const bigPath = path.join(jobDir, "activity.jsonl");
+      assert.equal(maybeRotateActivity(bigPath, { maxBytes: 10, keepBytes: 5 }), true);
+      const t3 = await (await fetch(`${base}/api/jobs/001-term/terminal?offset=999999`)).json();
+      assert.equal(t3.reset, true);
+    } finally {
+      srv.proc.kill();
     }
   });
 });

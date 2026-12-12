@@ -14,7 +14,7 @@ import {
   hasPendingRequests,
   readPendingEvents,
 } from "../lib/events.mjs";
-import { executeStage, FactoryError, validateReport } from "../lib/orchestrator.mjs";
+import { executeStageAsync, FactoryError, validateReport } from "../lib/orchestrator.mjs";
 import { atomicWriteText, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 import { probeProviders } from "../lib/probe.mjs";
 
@@ -61,8 +61,8 @@ function advance(job, stage) {
   console.log(factory("job", "advance", job.id, stage).stdout.trim());
 }
 
-function runStage(job, folder, role, outputFile, availability, profile, unhealthy, extraContext = null) {
-  const [report] = executeStage({
+async function runStage(job, folder, role, outputFile, availability, profile, unhealthy, extraContext = null) {
+  const [report] = await executeStageAsync({
     repo: REPO,
     config: CONFIG,
     availability,
@@ -199,7 +199,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
     if (stage === "intake") {
       const p = path.join(folder, "intake.md");
       if (!fs.existsSync(p)) {
-        const text = runStage(job, folder, "intake", "intake.md", availability, profile, unhealthy);
+        const text = await runStage(job, folder, "intake", "intake.md", availability, profile, unhealthy);
         atomicWriteText(p, text);
         const inv = extractArtifactBlock(text, "investigation");
         if (inv) atomicWriteText(path.join(folder, "investigation.md"), inv);
@@ -212,7 +212,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
           advance(refreshed, "grill");
           const gp = path.join(folder, "grill.md");
           if (!fs.existsSync(gp)) {
-            const greport = runStage(loadJob(jobId), folder, "grill", "grill.md", availability, profile, unhealthy);
+            const greport = await runStage(loadJob(jobId), folder, "grill", "grill.md", availability, profile, unhealthy);
             atomicWriteText(gp, greport);
             const inv = extractArtifactBlock(greport, "investigation");
             if (inv) atomicWriteText(path.join(folder, "investigation.md"), inv);
@@ -227,7 +227,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
     } else if (stage === "spec") {
       const p = path.join(folder, "spec.md");
       if (!fs.existsSync(p)) {
-        const specReport = runStage(job, folder, "spec-writer", "spec.md", availability, profile, unhealthy);
+        const specReport = await runStage(job, folder, "spec-writer", "spec.md", availability, profile, unhealthy);
         atomicWriteText(p, specReport);
         const plan = extractArtifactBlock(specReport, "plan");
         if (plan) atomicWriteText(path.join(folder, "plan.md"), plan);
@@ -244,7 +244,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
       fs.mkdirSync(rd, { recursive: true });
       const cp = path.join(rd, "build-report.md");
       if (!fs.existsSync(cp)) {
-        atomicWriteText(cp, runStage(job, folder, "builder", "build.md", availability, profile, unhealthy));
+        atomicWriteText(cp, await runStage(job, folder, "builder", "build.md", availability, profile, unhealthy));
       }
       const report = validateReport("builder", fs.readFileSync(cp, "utf-8"), CONFIG);
       atomicWriteText(path.join(folder, "build.md"), report);
@@ -265,7 +265,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
       for (const r of reviewers) {
         const rp = path.join(rd, `review-${r}.md`);
         if (!fs.existsSync(rp)) {
-          atomicWriteText(rp, runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
+          atomicWriteText(rp, await runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
         }
       }
       const refreshed = loadJob(jobId);
@@ -276,7 +276,7 @@ async function runJob(jobId, availability, profile, unhealthy) {
       const rd = path.join(folder, `round-${job.round}`);
       const cp = path.join(rd, "decision-report.md");
       if (!fs.existsSync(cp)) {
-        atomicWriteText(cp, runStage(job, folder, "approver", "decision.md", availability, profile, unhealthy));
+        atomicWriteText(cp, await runStage(job, folder, "approver", "decision.md", availability, profile, unhealthy));
       }
       const report = validateReport("approver", fs.readFileSync(cp, "utf-8"), CONFIG);
       atomicWriteText(path.join(folder, "decision.md"), report);
@@ -303,7 +303,7 @@ async function drainAllEvents(availability, profile, unhealthy, { asyncVisual = 
       asyncVisual,
       runRoleFn: async (role, outputFile, extraContext) => {
         const cur = loadJob(job.id);
-        const report = runStage(cur, folder, role, outputFile, availability, profile, unhealthy, extraContext);
+        const report = await runStage(cur, folder, role, outputFile, availability, profile, unhealthy, extraContext);
         if (role === "grill") {
           atomicWriteText(path.join(folder, "grill.md"), report);
           const inv = extractArtifactBlock(report, "investigation");

@@ -29,7 +29,7 @@ export function buildInvocation(providerCfg, target, { access, worktree, scratch
     const resultFile = path.join(scratchDir, `${target.provider}-${safeModel}-result.json`);
     fs.writeFileSync(schemaFile, JSON.stringify(REPORT_SCHEMA), "utf-8");
     const argv = [
-      binary, "-a", "never", "exec", "--ephemeral", "--json",
+      binary, "-a", "never", "-c", 'approval_policy="never"', "exec", "--ephemeral", "--json",
       "--sandbox", sandbox, "--cd", String(worktree),
       "--output-schema", schemaFile, "-o", resultFile,
     ];
@@ -122,24 +122,45 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
     }
     let usage = null;
     let report = null;
+    const extractClaudePayload = (payload) => {
+      if (!payload || typeof payload !== "object") return null;
+      if (payload.is_error) {
+        return { error: String(payload.result || stderr.trim() || "claude returned error") };
+      }
+      const out = { report: null, usage: null };
+      if (typeof payload.result === "string") out.report = payload.result;
+      if (payload.usage && typeof payload.usage === "object") {
+        out.usage = {
+          input_tokens: Number(payload.usage.input_tokens || 0),
+          cache_read_tokens: Number(payload.usage.cache_read_input_tokens || 0),
+          cache_write_tokens: Number(payload.usage.cache_creation_input_tokens || 0),
+          output_tokens: Number(payload.usage.output_tokens || 0),
+        };
+      }
+      return out;
+    };
     try {
       const payload = JSON.parse(stdout);
-      if (payload && typeof payload === "object") {
-        if (payload.is_error) {
-          return { ok: false, report: null, usage: null, error_detail: String(payload.result || stderr.trim() || "claude returned error") };
-        }
-        if (typeof payload.result === "string") report = payload.result;
-        if (payload.usage && typeof payload.usage === "object") {
-          usage = {
-            input_tokens: Number(payload.usage.input_tokens || 0),
-            cache_read_tokens: Number(payload.usage.cache_read_input_tokens || 0),
-            cache_write_tokens: Number(payload.usage.cache_creation_input_tokens || 0),
-            output_tokens: Number(payload.usage.output_tokens || 0),
-          };
-        }
+      const res = extractClaudePayload(payload);
+      if (res?.error) return { ok: false, report: null, usage: null, error_detail: res.error };
+      if (res) {
+        report = res.report;
+        usage = res.usage;
       }
     } catch {
-      report = (stdout || "").trim() || null;
+      // Support stream-json JSONL output (pick the final type === "result" line)
+      const events = extractCodexEvents(stdout);
+      const resultEv = [...events].reverse().find((ev) => ev.type === "result");
+      if (resultEv) {
+        const res = extractClaudePayload(resultEv);
+        if (res?.error) return { ok: false, report: null, usage: null, error_detail: res.error };
+        if (res) {
+          report = res.report;
+          usage = res.usage;
+        }
+      } else {
+        report = (stdout || "").trim() || null;
+      }
     }
     if (!report) return { ok: false, report: null, usage, error_detail: "empty claude output" };
     return { ok: true, report, usage, error_detail: "" };
@@ -197,4 +218,81 @@ export function classifyError(exitCode, stdout, stderr, { detail = "", invalidRe
   }
   if (exitCode !== 0) return ["provider_cli_crash", true];
   return ["task_error", false];
+}
+
+export function summarizeStreamLine(kind, stream, rawLine) {
+  const line = String(rawLine ?? "").replace(/\r$/, "");
+  if (!line.trim()) return null;
+  if (stream === "stderr") return line;
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return line;
+
+  let obj;
+  try {
+    obj = JSON.parse(trimmed);
+  } catch {
+    return line;
+  }
+  if (!obj || typeof obj !== "object") return null;
+
+  if (kind === "codex-cli" || kind === "openai-compat") {
+    if (obj.type === "item.started" && obj.item?.type === "command_execution" && obj.item.command) {
+      return `$ ${obj.item.command}`;
+    }
+    if (obj.type === "item.completed" && obj.item) {
+      const it = obj.item;
+      if (it.type === "command_execution") {
+        const code = it.exit_code != null ? ` (exit ${it.exit_code})` : "";
+        return it.command ? `$ ${it.command}${code}` : null;
+      }
+      if (it.type === "agent_message" && it.text) {
+        const rawText = String(it.text).trim();
+        if (rawText.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (typeof parsed?.report === "string") {
+              const firstLine = parsed.report.split("\n").find((l) => l.trim()) || "report";
+              return `report ready: ${firstLine.replace(/^#+\s*/, "").slice(0, 160)}`;
+            }
+          } catch {}
+        }
+        return rawText.split("\n")[0].slice(0, 220);
+      }
+      if (it.type === "reasoning" && it.text) {
+        return `[thinking] ${String(it.text).split("\n")[0].slice(0, 180)}`;
+      }
+      if (it.type === "file_change" && Array.isArray(it.changes)) {
+        return `edited: ${it.changes.map((c) => c.path || c).join(", ").slice(0, 200)}`;
+      }
+    }
+    if (obj.type === "turn.completed" && obj.usage) {
+      return `tokens: in=${obj.usage.input_tokens || 0} out=${obj.usage.output_tokens || 0}`;
+    }
+    if (obj.type === "error" || obj.error) {
+      return `error: ${obj.message || obj.error?.message || JSON.stringify(obj.error)}`;
+    }
+    return null;
+  }
+
+  if (kind === "claude-cli") {
+    if (obj.type === "assistant" && Array.isArray(obj.message?.content)) {
+      const parts = [];
+      for (const blk of obj.message.content) {
+        if (blk.type === "tool_use" && blk.name) {
+          const cmd = blk.input?.command || blk.input?.file_path || blk.input?.pattern || "";
+          parts.push(`tool: ${blk.name}${cmd ? ` (${String(cmd).slice(0, 120)})` : ""}`);
+        } else if (blk.type === "text" && blk.text) {
+          parts.push(String(blk.text).split("\n")[0].slice(0, 180));
+        }
+      }
+      return parts.length ? parts.join(" · ") : null;
+    }
+    if (obj.type === "result") {
+      const u = obj.usage || {};
+      return `completed (in=${u.input_tokens || 0} out=${u.output_tokens || 0})`;
+    }
+    return null;
+  }
+
+  return null;
 }

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { appendActivity, makeRunId } from "../lib/activity.mjs";
 import { jobWorktreePath, resolveFactoryHome, resolveJobsDir, resolveRepoScript } from "../lib/paths.mjs";
 
 const REPO = resolveFactoryHome();
@@ -45,14 +46,55 @@ function protectedChanges(worktree, baseBranch) {
   return hits;
 }
 
-function runChecks(worktree, script) {
-  const start = Date.now();
-  const res = spawnSync("bash", [script || CHECKS], { cwd: worktree, encoding: "utf-8" });
-  const seconds = Math.floor((Date.now() - start) / 1000);
-  return [res.status ?? 1, (res.stdout || "") + (res.stderr || ""), seconds];
+function runChecks(worktree, script, jobDir) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const targetScript = script || CHECKS;
+    const runId = makeRunId("gate");
+    const child = spawn("bash", [targetScript], { cwd: worktree, stdio: ["ignore", "pipe", "pipe"] });
+    appendActivity(jobDir, {
+      run: runId,
+      role: "gate",
+      provider: "checks.sh",
+      pid: child.pid || process.pid,
+      type: "start",
+      cmd: `bash ${path.basename(targetScript)}`,
+    });
+    let combined = "";
+    let outBuf = "";
+    let errBuf = "";
+    const flush = (stream, chunk, isEnd = false) => {
+      const buf = (stream === "stdout" ? outBuf : errBuf) + chunk;
+      const parts = buf.split("\n");
+      const rem = isEnd ? "" : parts.pop();
+      if (stream === "stdout") outBuf = rem;
+      else errBuf = rem;
+      for (const line of parts) {
+        const clean = line.replace(/\r$/, "");
+        if (clean.trim()) appendActivity(jobDir, { run: runId, role: "gate", provider: "checks.sh", stream, type: "line", text: clean });
+      }
+    };
+    child.stdout.setEncoding("utf-8");
+    child.stderr.setEncoding("utf-8");
+    child.stdout.on("data", (c) => { combined += c; flush("stdout", c, false); });
+    child.stderr.on("data", (c) => { combined += c; flush("stderr", c, false); });
+    child.on("close", (code) => {
+      flush("stdout", "", true);
+      flush("stderr", "", true);
+      const durationMs = Date.now() - start;
+      appendActivity(jobDir, { run: runId, role: "gate", provider: "checks.sh", type: "end", exit_code: code ?? 1, duration_ms: durationMs });
+      resolve([code ?? 1, combined, Math.floor(durationMs / 1000)]);
+    });
+    child.on("error", (err) => {
+      const durationMs = Date.now() - start;
+      appendActivity(jobDir, { run: runId, role: "gate", provider: "checks.sh", stream: "stderr", type: "line", text: String(err.message || err) });
+      appendActivity(jobDir, { run: runId, role: "gate", provider: "checks.sh", type: "end", exit_code: 1, duration_ms: durationMs });
+      resolve([1, combined + String(err.message || err), Math.floor(durationMs / 1000)]);
+    });
+  });
 }
 
-function gate(jobId, merge, repoName = null) {
+async function gate(jobId, merge, repoName = null) {
   const jobDir = path.join(JOBS, jobId);
   const job = JSON.parse(fs.readFileSync(path.join(jobDir, "job.json"), "utf-8"));
   if (Number(job.round || 0) < 1) die(`${jobId} hasn't started a build round`);
@@ -71,7 +113,7 @@ function gate(jobId, merge, repoName = null) {
   fs.mkdirSync(roundDir, { recursive: true });
   const commit = git(worktree, "rev-parse", "HEAD").trim();
   const prot = protectedChanges(worktree, baseBranch);
-  const [code, log, seconds] = runChecks(worktree, checksScript);
+  const [code, log, seconds] = await runChecks(worktree, checksScript, jobDir);
   const verdict = code === 0 && prot.length === 0 ? "PASS" : "FAIL";
   const name = merge ? "merge-checks" : "checks";
   fs.writeFileSync(path.join(roundDir, `${name}.log`), log, "utf-8");

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readActivityChunk } from "../lib/activity.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
 
@@ -193,12 +194,12 @@ function runExploreThreadAsync({ factoryHome, jobsDir, jobDir, cardId, question,
       const payload = JSON.parse(fs.readFileSync(0, "utf-8"));
       const { factoryHome, jobsDir, jobDir, cardId, question, cardContext, history } = payload;
       const { probeProviders } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "probe.mjs")).href);
-      const { executeStage } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "orchestrator.mjs")).href);
+      const { executeStageAsync } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "orchestrator.mjs")).href);
       const { extractExploreBlock } = await import(pathToFileURL(path.join(factoryHome, "factory", "lib", "decisions.mjs")).href);
       const config = JSON.parse(fs.readFileSync(path.join(factoryHome, "factory", "config.json"), "utf-8"));
       const job = JSON.parse(fs.readFileSync(path.join(jobDir, "job.json"), "utf-8"));
       const availability = await probeProviders(config, { cachePath: path.join(jobsDir, ".probe-cache.json") });
-      const [report] = executeStage({
+      const [report] = await executeStageAsync({
         repo: factoryHome,
         config,
         availability,
@@ -395,6 +396,16 @@ function startServer(opts) {
       fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + "\n", "utf-8");
       fs.renameSync(tmp, draftsPath);
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "GET" && sub === "terminal") {
+      const offsetParam = parsed.searchParams.get("offset");
+      const tailParam = parsed.searchParams.get("tail");
+      const data = readActivityChunk(dir, {
+        offset: offsetParam !== null && offsetParam !== "" ? Number(offsetParam) : null,
+        tailBytes: tailParam !== null && tailParam !== "" ? Number(tailParam) : 65536,
+      });
+      return sendJson(res, 200, data);
     }
 
     if (req.method === "GET" && sub === "visual") {
