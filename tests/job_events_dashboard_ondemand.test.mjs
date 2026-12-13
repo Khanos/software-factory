@@ -560,26 +560,54 @@ test("live terminal: activity.jsonl offset/rotation, adapters stream-json/summar
     fs.mkdirSync(jobDir, { recursive: true });
     fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ id: "001-term", issue: null, title: "Term", stage: "grill", round: 0, events_handled: 0 }));
 
-    appendActivity(jobDir, { run: "r1", role: "builder", provider: "codex/default", pid: process.pid, type: "start", cmd: "codex exec" });
+    appendActivity(jobDir, {
+      run: "r1",
+      role: "builder",
+      provider: "codex/gpt-5.3-codex",
+      provider_name: "codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
+      effort_applied: "high",
+      cwd: "/tmp/worktree-demo",
+      pid: process.pid,
+      type: "start",
+      cmd: "codex exec",
+    });
     appendActivity(jobDir, { run: "r1", role: "builder", stream: "stdout", type: "line", text: "$ npm test" });
 
     const c1 = readActivityChunk(jobDir, { tailBytes: 4096 });
     assert.equal(c1.entries.length, 2);
     assert.equal(c1.active_runs.length, 1);
     assert.equal(c1.active_runs[0].role, "builder");
+    assert.equal(c1.active_runs[0].provider_name, "codex");
+    assert.equal(c1.active_runs[0].model, "gpt-5.3-codex");
+    assert.equal(c1.active_runs[0].effort_applied, "high");
+    assert.equal(c1.active_runs[0].cwd, "/tmp/worktree-demo");
+    assert.equal(c1.active_runs[0].last_line, "$ npm test");
 
     const srv = await startDashboard(jobsDir);
     try {
       const base = srv.ready.url.replace(/\/$/, "");
+      const jobsPayload = await (await fetch(`${base}/api/jobs`)).json();
+      assert.equal(jobsPayload[0].live_activity.active, true);
+      assert.equal(jobsPayload[0].live_activity.last_line, "$ npm test");
+      assert.equal(jobsPayload[0].live_activity.latest_run.cwd, "/tmp/worktree-demo");
+
       const t1 = await (await fetch(`${base}/api/jobs/001-term/terminal?tail=4096`)).json();
       assert.equal(t1.entries.length, 2);
       assert.equal(t1.active_runs.length, 1);
+      assert.equal(t1.latest_run.provider_name, "codex");
+      assert.equal(t1.latest_run.model, "gpt-5.3-codex");
+      assert.equal(t1.latest_run.effort_applied, "high");
+      assert.equal(t1.latest_run.cwd, "/tmp/worktree-demo");
 
       appendActivity(jobDir, { run: "r1", role: "builder", type: "end", exit_code: 0, duration_ms: 1200 });
       const t2 = await (await fetch(`${base}/api/jobs/001-term/terminal?offset=${t1.offset}`)).json();
       assert.equal(t2.entries.length, 1);
       assert.equal(t2.entries[0].type, "end");
       assert.equal(t2.active_runs.length, 0);
+      assert.equal(t2.latest_run.active, false);
+      assert.equal(t2.latest_run.exit_code, 0);
       assert.equal(t2.reset, false);
 
       // Rotation / truncation triggers reset: true when client offset > file size

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readActivityChunk } from "../lib/activity.mjs";
+import { readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { jobWorktreePath, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
@@ -126,6 +126,7 @@ function listJobs(jobsDir) {
       visual_drawing: Boolean(grill?.visual?.drawing),
     };
     job.reports = listReports(dir);
+    job.live_activity = readActivitySummary(dir);
     jobs.push(job);
   }
   return jobs;
