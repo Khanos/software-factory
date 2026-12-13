@@ -106,7 +106,7 @@ function isActionValidForStage(stage, actionType) {
   if (["finish", "skip"].includes(actionType)) return stage === "grill";
   if (actionType === "continue-phase") return stage === "phase-check";
   if (actionType === "feedback") return stage === "needs-human" || stage === "phase-check";
-  if (actionType === "approve" || actionType === "resume-gate") return stage === "needs-human";
+  if (actionType === "approve" || actionType === "resume-gate") return stage === "needs-human" || stage === "on-hold";
   if (actionType === "hold") return stage !== "on-hold";
   if (actionType === "resume") return stage === "on-hold";
   if (actionType === "switch-provider") return !["pr-ready", "merged", "rejected"].includes(stage);
@@ -303,10 +303,12 @@ export async function drainJobEvents(
         const prov = typeof action.provider === "string" ? action.provider.trim() : "";
         const model = typeof action.model === "string" ? action.model.trim() : "";
         const effort = typeof action.effort === "string" ? action.effort.trim() : "";
+        const steering = typeof action.text === "string" ? action.text.trim() : "";
         const cmdArgs = ["resume", job.id];
         if (prov) cmdArgs.push("--provider", prov);
         if (model) cmdArgs.push("--model", model);
         if (effort) cmdArgs.push("--effort", effort);
+        if (steering) cmdArgs.push({ stdin: steering });
         jobCmdFn(...cmdArgs);
         stage = job.hold?.resume_stage || "build";
         job.stage = stage;

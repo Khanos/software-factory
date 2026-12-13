@@ -330,6 +330,13 @@ export function executeStage({
         return [validated, target];
       }
 
+      if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
+        try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
+        const stopErr = new FactoryError(`${role} stopped by user`);
+        stopErr.errorClass = "user_stopped";
+        throw stopErr;
+      }
+
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });
       lastError = `${target.provider}/${target.model} (${errorClass}): ${parsed.error_detail}`;
       lastErrMeta = { errorClass, provider: target.provider, model: target.model, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
@@ -516,6 +523,13 @@ export async function executeStageAsync({
         });
         if (logFn) logFn(`${job.id}: ${role} -> ${target.provider}/${target.model} (${target.tier}/${target.effort})`);
         return [validated, target];
+      }
+
+      if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
+        try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
+        const stopErr = new FactoryError(`${role} stopped by user`);
+        stopErr.errorClass = "user_stopped";
+        throw stopErr;
       }
 
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });

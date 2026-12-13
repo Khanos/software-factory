@@ -951,6 +951,15 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       });
       assert.equal(afterUnhold.stage, "build");
       assert.equal(afterUnhold.provider_override, "claude");
+
+      // Immediate stop endpoint pauses job and writes .stop-requested
+      fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ ...nhJob, stage: "build" }));
+      const stopRes = await fetch(`${base}/api/jobs/001-glow/stop`, { method: "POST" });
+      assert.equal(stopRes.status, 200);
+      const stopData = await stopRes.json();
+      assert.equal(stopData.stage, "on-hold");
+      assert.equal(stopData.resume_stage, "build");
+      assert.equal(fs.existsSync(path.join(jobDir, ".stop-requested")), true);
     } finally {
       srv.proc.kill();
     }

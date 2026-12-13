@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
+import { appendActivity, readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { jobWorktreePath, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
@@ -887,6 +887,49 @@ function startServer(opts) {
         const status = err?.code === "TIMEOUT" ? 504 : 502;
         return sendJson(res, status, { ok: false, error: err.message || "explore failed", card_id: cardId, question });
       }
+    }
+
+    if (req.method === "POST" && sub === "stop") {
+      const jobFile = path.join(dir, "job.json");
+      const job = readJsonSafe(jobFile, null);
+      if (!job) return sendJson(res, 404, { error: "job not found" });
+      if (["pr-ready", "merged", "rejected"].includes(job.stage)) {
+        return sendJson(res, 409, { error: `job is already in terminal stage ${job.stage}` });
+      }
+      const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      const resumeStage = job.stage === "on-hold" ? (job.hold?.resume_stage || "build") : job.stage;
+      try {
+        fs.writeFileSync(path.join(dir, ".stop-requested"), JSON.stringify({ at: now, reason: "user_stopped" }) + "\n", "utf-8");
+      } catch {}
+      const act = readActivitySummary(dir);
+      const killed = [];
+      for (const r of act?.active_runs || []) {
+        const pid = Number(r.pid);
+        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        try {
+          process.kill(pid, "SIGTERM");
+          killed.push(pid);
+        } catch {}
+        appendActivity(dir, {
+          run: r.run,
+          role: r.role || "agent",
+          provider: r.provider || "",
+          stream: "stderr",
+          type: "line",
+          text: "Stopped by user from dashboard.",
+        });
+      }
+      job.hold = {
+        reason: "user_stopped",
+        provider: act?.latest_run?.provider_name || null,
+        retry_hint: null,
+        message: "Stopped by user. Add steering instructions, switch provider/model, continue to gate, or reject.",
+        resume_stage: resumeStage,
+        at: now,
+      };
+      job.stage = "on-hold";
+      fs.writeFileSync(jobFile, JSON.stringify(job, null, 2) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, stage: "on-hold", resume_stage: resumeStage, killed_pids: killed });
     }
 
     if (req.method === "POST" && sub === "events") {

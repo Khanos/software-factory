@@ -796,6 +796,8 @@
   .term-actions .btn:hover { border-color: var(--t-blue); color: var(--t-cyan); }
   .term-actions .btn.primary { background: color-mix(in srgb, var(--t-red) 20%, var(--t-bar)); border-color: var(--t-red); color: var(--t-red); }
   .term-actions .btn.active-opt { background: color-mix(in srgb, var(--t-cyan) 18%, var(--t-bar)); border-color: var(--t-cyan); color: var(--t-cyan); }
+  .term-actions .btn.stop-btn { background: color-mix(in srgb, var(--t-red) 18%, var(--t-bar)); border-color: var(--t-red); color: var(--t-red); font-weight: 600; }
+  .term-actions .btn.stop-btn:hover { background: var(--t-red); color: var(--t-bg); }
   .term-theme-select {
     font-family: var(--mono); font-size: 10.5px; padding: 3px 7px; border-radius: 6px;
     background: var(--t-bg); color: var(--t-cyan); border: 1px solid var(--t-line); cursor: pointer;
@@ -1151,6 +1153,7 @@
             <option value="dracula">Dracula</option>
             <option value="nord">Nord</option>
           </select>
+          <button type="button" class="btn stop-btn" id="btn-term-stop" style="display:none" title="Stop running AI process and pause task">■ Stop</button>
           <button type="button" class="btn" id="btn-term-verbose" title="Show/hide raw shell commands and tool calls">Verbose</button>
           <button type="button" class="btn" id="btn-term-errors" title="Toggle errors only">Errors</button>
           <button type="button" class="btn" id="btn-term-copy">Copy</button>
@@ -1208,6 +1211,7 @@
               <option value="dracula">Dracula</option>
               <option value="nord">Nord</option>
             </select>
+            <button type="button" class="btn stop-btn" id="btn-d-term-stop" style="display:none" title="Stop running AI process and pause task">■ Stop</button>
             <button type="button" class="btn" id="btn-d-term-verbose" title="Show/hide raw shell commands and tool calls">Verbose</button>
             <button type="button" class="btn" id="btn-d-term-errors" title="Toggle errors only">Errors</button>
             <button type="button" class="btn" id="btn-d-term-copy">Copy</button>
@@ -1297,6 +1301,7 @@ const draftThreads = new Map() // qid -> unsent thread note
 const pendingAskByQ = new Map() // qid -> { question, loading, error }
 const openDiffs = new Map() // `${jobId}::${repo}::${file}` -> { open, loading, diff, error }
 const draftHumanFeedback = new Map() // jobId -> text
+const draftResumeSteer = new Map() // jobId -> text
 const branchChatByJob = new Map() // jobId -> { messages: [], pending: null | { question, loading, error } }
 const draftBranchChat = new Map() // jobId -> text
 let lastDetailsRenderKey = ''
@@ -1925,7 +1930,7 @@ function resolveTerminalMeta(jobId, run) {
   return { role: run?.role || job?.stage || '', provider, model, effort, cwd, pid: run?.pid || null }
 }
 
-function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, errorsBtnId, verboseBtnId, copyBtnId }) {
+function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, stopBtnId, errorsBtnId, verboseBtnId, copyBtnId }) {
   const savedVerbose = (() => { try { return localStorage.getItem('factory-term-verbose') === '1' } catch { return false } })()
   const state = { jobId: null, offset: null, autoScroll: true, errorsOnly: false, verbose: savedVerbose, rawLines: [] }
   $(verboseBtnId)?.classList.toggle('active-opt', state.verbose)
@@ -1960,6 +1965,8 @@ function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, er
     const st = $(statusId)
     st?.closest('.term-surface')?.classList.remove('is-live')
     if (st) { st.className = 'term-status'; st.textContent = 'Idle' }
+    const stopBtn = $(stopBtnId)
+    if (stopBtn) stopBtn.style.display = 'none'
     renderMeta(jobId, null)
   }
 
@@ -1992,6 +1999,8 @@ function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, er
       if (badge) badge.style.display = isLive ? 'inline-flex' : 'none'
       const st = $(statusId)
       st?.closest('.term-surface')?.classList.toggle('is-live', isLive)
+      const stopBtn = $(stopBtnId)
+      if (stopBtn) { stopBtn.style.display = isLive ? '' : 'none'; stopBtn.disabled = false; stopBtn.textContent = '■ Stop' }
       if (st) {
         st.className = `term-status ${isLive ? 'live' : ''}`
         st.textContent = isLive
@@ -2084,11 +2093,11 @@ function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, er
 
 const delibTerm = createTerminalController({
   outId: 'term-out', statusId: 'term-status', metaId: 'term-meta',
-  badgeId: 'badge-terminal', jumpId: 'btn-term-jump', errorsBtnId: 'btn-term-errors', verboseBtnId: 'btn-term-verbose', copyBtnId: 'btn-term-copy',
+  badgeId: 'badge-terminal', jumpId: 'btn-term-jump', stopBtnId: 'btn-term-stop', errorsBtnId: 'btn-term-errors', verboseBtnId: 'btn-term-verbose', copyBtnId: 'btn-term-copy',
 })
 const drawerTerm = createTerminalController({
   outId: 'd-term-out', statusId: 'd-term-status', metaId: 'd-term-meta',
-  badgeId: 'badge-d-terminal', jumpId: 'btn-d-term-jump', errorsBtnId: 'btn-d-term-errors', verboseBtnId: 'btn-d-term-verbose', copyBtnId: 'btn-d-term-copy',
+  badgeId: 'badge-d-terminal', jumpId: 'btn-d-term-jump', stopBtnId: 'btn-d-term-stop', errorsBtnId: 'btn-d-term-errors', verboseBtnId: 'btn-d-term-verbose', copyBtnId: 'btn-d-term-copy',
 })
 
 function pollTerminal(jobId) {
@@ -2890,7 +2899,7 @@ function renderDetailsPane(job, details, { force = false } = {}) {
     return
   }
   const activeEl = document.activeElement
-  if (!force && activeEl && host.contains(activeEl) && activeEl.matches('[data-human-feedback-input], [data-branch-chat-input]')) {
+  if (!force && activeEl && host.contains(activeEl) && activeEl.matches('[data-human-feedback-input], [data-branch-chat-input], [data-resume-steer-input]')) {
     return
   }
   const chatState = branchChatByJob.get(job.id) || { messages: [], pending: null }
@@ -2954,17 +2963,27 @@ function renderDetailsPane(job, details, { force = false } = {}) {
   const noneAvailBanner = noneAvailable
     ? `<div class="provider-warn">⚠ No providers are currently available (${esc(noneAvailReasons)}). Wait for quota reset or configure a provider CLI, then click <strong>Refresh providers</strong>.</div>`
     : ''
+  const holdTitle = hold?.reason === 'provider_quota' || hold?.reason === 'provider_rate_limit'
+    ? `Paused: ${hold.provider || 'provider'} usage limit hit`
+    : hold?.reason === 'user_stopped'
+      ? 'Stopped by you'
+      : 'Task on hold'
   const holdCardHtml = details.stage === 'on-hold'
     ? `<section class="hold-action-card">
         <div class="det-head">
-          <h4>${esc(hold?.reason === 'provider_quota' || hold?.reason === 'provider_rate_limit' ? `Paused: ${hold.provider || 'provider'} usage limit hit` : 'Task on hold')}</h4>
+          <h4>${esc(holdTitle)}</h4>
           <span class="cer-badge big_or_fuzzy">ON HOLD · ${esc(hold?.resume_stage || 'build')}</span>
         </div>
         <p class="ha-reason">${esc(hold?.message || 'Task is paused and will not run until you resume it or switch providers.')}${hold?.retry_hint ? ` <strong>(${esc(hold.retry_hint)})</strong>` : ''}</p>
         ${noneAvailBanner}
+        <div class="human-feedback-row" style="margin-bottom:10px">
+          <textarea data-resume-steer-input="${esc(job.id)}" placeholder="Optional steering instructions before resuming (e.g. skip E2E, focus on X, undo Y)…">${esc(draftResumeSteer.get(job.id) || '')}</textarea>
+        </div>
         <div class="provider-row">
           ${buildProviderControls('resume', job.id, details.provider_override, details.model_override, details.effort_override, hold?.provider)}
           <button type="button" class="btn primary" data-resume-job="${esc(job.id)}" ${noneAvailable ? 'disabled' : ''}>Resume task</button>
+          ${Number(details.round || 0) >= 1 ? `<button type="button" class="btn" data-human-action="resume-gate" data-job-id="${esc(job.id)}">Continue to Gate → Review</button>` : ''}
+          ${Number(details.round || 0) >= 1 ? `<button type="button" class="btn" data-human-action="approve" data-job-id="${esc(job.id)}">Open PR now</button>` : ''}
           <button type="button" class="btn" data-refresh-providers>Refresh providers</button>
           <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
         </div>
@@ -2973,6 +2992,7 @@ function renderDetailsPane(job, details, { force = false } = {}) {
     : ''
 
   const activeOverrideSummary = [details.provider_override || 'auto', details.model_override, details.effort_override].filter(Boolean).join(' · ')
+  const isLiveStage = LIVE.has(details.stage)
   const controlCardHtml = useApi && !isTerminalStage && details.stage !== 'on-hold'
     ? `<section class="det-card">
         <div class="det-head">
@@ -2982,7 +3002,9 @@ function renderDetailsPane(job, details, { force = false } = {}) {
         <div class="provider-row">
           ${buildProviderControls('switch', job.id, details.provider_override, details.model_override, details.effort_override)}
           <button type="button" class="btn" data-switch-provider-job="${esc(job.id)}">Apply</button>
-          <button type="button" class="btn" data-hold-job="${esc(job.id)}" style="margin-left:auto;color:var(--changes);border-color:color-mix(in srgb, var(--changes) 45%, var(--line))">Put on hold</button>
+          ${isLiveStage
+            ? `<button type="button" class="btn" data-stop-job="${esc(job.id)}" style="margin-left:auto;color:var(--human);border-color:color-mix(in srgb, var(--human) 55%, var(--line));font-weight:600">■ Stop &amp; Hold now</button>`
+            : `<button type="button" class="btn" data-hold-job="${esc(job.id)}" style="margin-left:auto;color:var(--changes);border-color:color-mix(in srgb, var(--changes) 45%, var(--line))">Put on hold</button>`}
         </div>
         <div class="human-action-status" id="ctrl-status-${esc(job.id)}" style="display:none"></div>
       </section>`
@@ -3392,6 +3414,11 @@ function selectCustomOption(qid, { focus = true } = {}) {
 }
 
 document.addEventListener('input', (e) => {
+  const rsEl = e.target.closest('[data-resume-steer-input]')
+  if (rsEl) {
+    draftResumeSteer.set(rsEl.dataset.resumeSteerInput, rsEl.value)
+    return
+  }
   const hfEl = e.target.closest('[data-human-feedback-input]')
   if (hfEl) {
     draftHumanFeedback.set(hfEl.dataset.humanFeedbackInput, hfEl.value)
@@ -3543,6 +3570,23 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('#btn-toggle-levels')) {
     const p = $('delib-levels-pop')
     p.style.display = p.style.display === 'none' ? 'flex' : 'none'
+    return
+  }
+  if (e.target.closest('#btn-term-stop') && selectedDelibJobId) {
+    const btn = $('btn-term-stop')
+    btn.disabled = true; btn.textContent = 'Stopping…'
+    try { await fetch(apiUrl(`/api/jobs/${encodeURIComponent(selectedDelibJobId)}/stop`), { method: 'POST' }) } catch {}
+    setTimeout(() => poll(), 400)
+    return
+  }
+  if (e.target.closest('#btn-d-term-stop') && openJobId) {
+    const btn = $('btn-d-term-stop')
+    btn.disabled = true; btn.textContent = 'Stopping…'
+    try {
+      await fetch(apiUrl(`/api/jobs/${encodeURIComponent(openJobId)}/stop`), { method: 'POST' })
+      setWsTab('details')
+      await poll()
+    } catch {}
     return
   }
   if (e.target.closest('#btn-term-verbose')) { const v = delibTerm.toggleVerbose(); drawerTerm.setVerbose(v); return }
@@ -3805,16 +3849,38 @@ document.addEventListener('click', async (e) => {
     } catch {}
     return
   }
+  const stopJobEl = e.target.closest('[data-stop-job]')
+  if (stopJobEl && useApi) {
+    const jobId = stopJobEl.dataset.stopJob || openJobId
+    stopJobEl.disabled = true
+    stopJobEl.textContent = 'Stopping…'
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/stop`), { method: 'POST' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (st) { st.style.display = ''; st.textContent = 'Stopped — task is now on hold.' }
+      await poll()
+    } catch (err) {
+      stopJobEl.disabled = false
+      stopJobEl.textContent = '■ Stop & Hold now'
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Stop failed' }
+    }
+    return
+  }
   const resumeEl = e.target.closest('[data-resume-job]')
   if (resumeEl && useApi) {
     const jobId = resumeEl.dataset.resumeJob || openJobId
     const provider = $(`resume-prov-${jobId}`)?.value || 'auto'
     const model = $(`resume-model-${jobId}`)?.value || 'auto'
     const effort = $(`resume-effort-${jobId}`)?.value || 'auto'
+    const steerInput = document.querySelector(`[data-resume-steer-input="${CSS.escape(jobId)}"]`)
+    const text = (steerInput?.value || draftResumeSteer.get(jobId) || '').trim()
     resumeEl.disabled = true
     const st = $(`hold-status-${jobId}`)
     try {
-      await postEvents(jobId, [{ type: 'resume', provider, model, effort }])
+      await postEvents(jobId, [{ type: 'resume', provider, model, effort, ...(text ? { text } : {}) }])
+      draftResumeSteer.delete(jobId)
+      if (steerInput) steerInput.value = ''
       if (st) {
         const label = [provider !== 'auto' ? provider : '', model !== 'auto' ? model : '', effort !== 'auto' ? effort : ''].filter(Boolean).join(' / ')
         st.style.display = ''

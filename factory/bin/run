@@ -364,6 +364,10 @@ async function runJob(jobId, availability, profile, unhealthy) {
     }
   }
   } catch (err) {
+    if (err && err.errorClass === "user_stopped") {
+      console.log(`${jobId}: stopped by user (on-hold)`);
+      return;
+    }
     if (err && (err.errorClass === "provider_quota" || err.errorClass === "provider_rate_limit")) {
       const holdArgs = ["job", "hold", jobId, "--reason", err.errorClass];
       if (err.provider) holdArgs.push("--provider", err.provider);
