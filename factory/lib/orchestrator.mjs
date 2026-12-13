@@ -252,6 +252,8 @@ export function executeStage({
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
       preferredProvider: job.provider_override || null,
+      preferredModel: job.model_override || null,
+      preferredEffort: job.effort_override || null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);
@@ -399,6 +401,8 @@ export async function executeStageAsync({
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
       preferredProvider: job.provider_override || null,
+      preferredModel: job.model_override || null,
+      preferredEffort: job.effort_override || null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);

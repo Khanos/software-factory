@@ -922,11 +922,15 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
           claude: { available: true, models: ["claude-sonnet-5-5"] },
         },
       };
-      const plan = resolveStage(cfg, avail, "builder", { preferredProvider: "claude" });
+      const plan = resolveStage(cfg, avail, "builder", { preferredProvider: "claude", preferredModel: "claude-sonnet-5-5", preferredEffort: "high" });
       assert.equal(plan.candidates[0].provider, "claude");
+      assert.equal(plan.candidates[0].model, "claude-sonnet-5-5");
+      assert.equal(plan.candidates[0].effort, "high");
 
       const provRes = await (await fetch(`${base}/api/providers`)).json();
       assert.ok(Array.isArray(provRes.providers) && provRes.providers.length > 0);
+      assert.ok(Array.isArray(provRes.providers[0].models) && provRes.providers[0].models.length > 0);
+      assert.deepEqual(provRes.effort_levels, ["low", "medium", "high"]);
 
       const holdCalls = [];
       nhJob.stage = "build";

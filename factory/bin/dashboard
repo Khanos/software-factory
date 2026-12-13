@@ -511,6 +511,8 @@ function buildJobDetails(jobDir, job) {
     ceremony: job.ceremony || null,
     hold: job.hold || null,
     provider_override: job.provider_override || null,
+    model_override: job.model_override || null,
+    effort_override: job.effort_override || null,
     needs_human_reason: extractNeedsHumanReason(jobDir, job),
     reviews: job.reviews || {},
     phases: Array.isArray(job.phases) ? job.phases : [],
@@ -563,17 +565,23 @@ function startServer(opts) {
       const cfg = readJsonSafe(path.join(FACTORY_HOME, "factory", "config.json"), {});
       const cache = readJsonSafe(path.join(opts.jobsDir, ".probe-cache.json"), null);
       const probed = cache?.providers || {};
-      const providers = Object.entries(cfg.providers || {}).map(([name, pcfg]) => {
-        const p = probed[name] || null;
-        return {
-          name,
-          kind: pcfg?.kind || "",
-          available: p ? Boolean(p.available) : null,
-          models: Array.isArray(p?.models) ? p.models : [],
-          error: p?.error || null,
-        };
-      });
-      return sendJson(res, 200, { providers });
+      const providers = Object.entries(cfg.providers || {})
+        .filter(([, pcfg]) => pcfg?.enabled !== false)
+        .map(([name, pcfg]) => {
+          const p = probed[name] || null;
+          const configuredModels = Array.isArray(pcfg?.models) ? pcfg.models : [];
+          const liveModels = p && Array.isArray(p.models) && p.models.length ? p.models : configuredModels;
+          return {
+            name,
+            kind: pcfg?.kind || "",
+            available: p ? Boolean(p.available) : null,
+            supports_effort: Boolean(pcfg?.supports_effort),
+            models: liveModels,
+            configured_models: configuredModels,
+            error: p?.error || null,
+          };
+        });
+      return sendJson(res, 200, { providers, effort_levels: ["low", "medium", "high"] });
     }
 
     if (req.method === "GET" && pathname === "/api/listener") {

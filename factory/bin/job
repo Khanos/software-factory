@@ -721,15 +721,18 @@ async function main(argv) {
       const job = syncJob(resolveJob(args[0]));
       let provider = null;
       let hasProvider = false;
+      let model = null;
+      let hasModel = false;
+      let effort = null;
+      let hasEffort = false;
       for (let i = 1; i < args.length; i++) {
-        if (args[i] === "--provider" && args[i + 1] !== undefined) {
-          provider = args[++i].trim();
-          hasProvider = true;
-        }
+        if (args[i] === "--provider" && args[i + 1] !== undefined) { provider = args[++i].trim(); hasProvider = true; }
+        else if (args[i] === "--model" && args[i + 1] !== undefined) { model = args[++i].trim(); hasModel = true; }
+        else if (args[i] === "--effort" && args[i + 1] !== undefined) { effort = args[++i].trim(); hasEffort = true; }
       }
-      if (hasProvider) {
-        job.provider_override = (!provider || provider === "auto") ? null : provider;
-      }
+      if (hasProvider) job.provider_override = (!provider || provider === "auto") ? null : provider;
+      if (hasModel) job.model_override = (!model || model === "auto") ? null : model;
+      if (hasEffort) job.effort_override = (!effort || effort === "auto") ? null : effort;
       const targetStage = job.stage === "on-hold" ? (job.hold?.resume_stage || "build") : job.stage;
       job.hold = null;
       if (job.stage === "on-hold") {
@@ -737,13 +740,22 @@ async function main(argv) {
         job.ended = null;
       }
       saveJob(job);
-      console.log(`${job.id}: resumed -> ${job.stage}${job.provider_override ? ` (provider=${job.provider_override})` : ""}`);
-    } else if (cmd === "provider" && args.length === 2) {
+      console.log(`${job.id}: resumed -> ${job.stage}${job.provider_override ? ` (provider=${job.provider_override})` : ""}${job.model_override ? ` (model=${job.model_override})` : ""}${job.effort_override ? ` (effort=${job.effort_override})` : ""}`);
+    } else if (cmd === "provider" && args.length >= 2) {
       const job = syncJob(resolveJob(args[0]));
       const prov = String(args[1] || "").trim();
       job.provider_override = (!prov || prov === "auto") ? null : prov;
+      for (let i = 2; i < args.length; i++) {
+        if (args[i] === "--model" && args[i + 1] !== undefined) {
+          const m = args[++i].trim();
+          job.model_override = (!m || m === "auto") ? null : m;
+        } else if (args[i] === "--effort" && args[i + 1] !== undefined) {
+          const e = args[++i].trim();
+          job.effort_override = (!e || e === "auto") ? null : e;
+        }
+      }
       saveJob(job);
-      console.log(`${job.id}: provider_override=${job.provider_override || "auto"}`);
+      console.log(`${job.id}: provider_override=${job.provider_override || "auto"} model=${job.model_override || "auto"} effort=${job.effort_override || "auto"}`);
     } else if (cmd === "agents" && args.length === 2) {
       const job = syncJob(resolveJob(args[0]));
       if (job.stage !== "intake" || job.intake?.decision !== "ACCEPT") {

@@ -301,18 +301,35 @@ export async function drainJobEvents(
         job.stage = stage;
       } else if (atype === "resume") {
         const prov = typeof action.provider === "string" ? action.provider.trim() : "";
-        if (prov) jobCmdFn("resume", job.id, "--provider", prov);
-        else jobCmdFn("resume", job.id);
+        const model = typeof action.model === "string" ? action.model.trim() : "";
+        const effort = typeof action.effort === "string" ? action.effort.trim() : "";
+        const cmdArgs = ["resume", job.id];
+        if (prov) cmdArgs.push("--provider", prov);
+        if (model) cmdArgs.push("--model", model);
+        if (effort) cmdArgs.push("--effort", effort);
+        jobCmdFn(...cmdArgs);
         stage = job.hold?.resume_stage || "build";
         job.stage = stage;
         job.hold = null;
         if (prov) job.provider_override = prov === "auto" ? null : prov;
+        if (model) job.model_override = model === "auto" ? null : model;
+        if (effort) job.effort_override = effort === "auto" ? null : effort;
       } else if (atype === "switch-provider") {
         const prov = typeof action.provider === "string" ? action.provider.trim() : "auto";
-        jobCmdFn("provider", job.id, prov || "auto");
+        const model = typeof action.model === "string" ? action.model.trim() : "";
+        const effort = typeof action.effort === "string" ? action.effort.trim() : "";
+        const cmdArgs = ["provider", job.id, prov || "auto"];
+        if (model) cmdArgs.push("--model", model);
+        if (effort) cmdArgs.push("--effort", effort);
+        jobCmdFn(...cmdArgs);
         job.provider_override = (!prov || prov === "auto") ? null : prov;
+        if (model) job.model_override = model === "auto" ? null : model;
+        if (effort) job.effort_override = effort === "auto" ? null : effort;
         if (stage === "on-hold") {
-          jobCmdFn("resume", job.id, "--provider", prov || "auto");
+          const rArgs = ["resume", job.id, "--provider", prov || "auto"];
+          if (model) rArgs.push("--model", model);
+          if (effort) rArgs.push("--effort", effort);
+          jobCmdFn(...rArgs);
           stage = job.hold?.resume_stage || "build";
           job.stage = stage;
           job.hold = null;

@@ -968,8 +968,10 @@
   .provider-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   .provider-select {
     font-family: var(--mono); font-size: 11.5px; padding: 5px 9px; border-radius: 7px;
-    background: var(--bg); color: var(--text); border: 1px solid var(--line); min-width: 190px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); min-width: 155px;
   }
+  .provider-select.compact { min-width: 120px; }
+  .provider-select:disabled { opacity: .5; cursor: not-allowed; }
   .term-hold-banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     padding: 8px 14px; background: color-mix(in srgb, var(--t-amber) 14%, var(--t-bar));
@@ -2885,27 +2887,54 @@ function renderDetailsPane(job, details, { force = false } = {}) {
   }
   const chatState = branchChatByJob.get(job.id) || { messages: [], pending: null }
   const openDiffKeys = [...openDiffs.entries()].filter(([k, v]) => k.startsWith(`${job.id}::`) && v.open).map(([k, v]) => [k, v.loading, v.diff?.length || 0, v.error || ''])
-  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length])
+  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.model_override, details.effort_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length])
   if (!force && renderKey === lastDetailsRenderKey) return
   lastDetailsRenderKey = renderKey
 
-  const buildProviderSelect = (selectId, currentOverride, failedProvider = null) => {
-    const provs = availableProviders.length
-      ? availableProviders
-      : [{ name: 'claude', available: null }, { name: 'codex', available: null }, { name: 'gemini', available: null }]
+  const getProvidersList = () => (availableProviders.length
+    ? availableProviders
+    : [
+        { name: 'claude', available: null, supports_effort: true, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] },
+        { name: 'codex', available: null, supports_effort: true, models: ['default', 'gpt-5.4', 'gpt-5.4-mini'] },
+        { name: 'gemini', available: null, supports_effort: false, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+      ])
+
+  const buildModelOptionsHtml = (providerName, currentModel) => {
+    const provs = getProvidersList()
+    const p = provs.find((x) => x.name === providerName)
+    const models = p ? (p.models || []) : []
+    const chosen = currentModel && models.includes(currentModel) ? currentModel : 'auto'
+    return [
+      `<option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Model: Auto</option>`,
+      ...models.map((m) => `<option value="${esc(m)}" ${chosen === m ? 'selected' : ''}>${esc(m)}</option>`),
+    ].join('')
+  }
+
+  const buildProviderControls = (prefix, jobId, currentOverride, currentModel, currentEffort, failedProvider = null) => {
+    const provs = getProvidersList()
     const altAvail = failedProvider
       ? provs.find((p) => p.name !== failedProvider && p.available === true)?.name || ''
       : ''
-    const chosen = currentOverride || altAvail || 'auto'
-    const opts = [
-      `<option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Auto (router default)</option>`,
+    const chosenProv = currentOverride || altAvail || 'auto'
+    const chosenProvObj = provs.find((p) => p.name === chosenProv) || null
+    const effortSupported = chosenProv === 'auto' || chosenProvObj?.supports_effort !== false
+    const chosenEffort = effortSupported ? (currentEffort || 'auto') : 'auto'
+    const provOpts = [
+      `<option value="auto" ${chosenProv === 'auto' ? 'selected' : ''}>Provider: Auto</option>`,
       ...provs.map((p) => {
         const tag = p.available === true ? 'available' : p.available === false ? 'unavailable' : 'configured'
         const lim = failedProvider && p.name === failedProvider ? ' · limit hit' : ''
-        return `<option value="${esc(p.name)}" ${chosen === p.name ? 'selected' : ''}>${esc(p.name)} (${tag}${lim})</option>`
+        return `<option value="${esc(p.name)}" ${chosenProv === p.name ? 'selected' : ''}>${esc(p.name)} (${tag}${lim})</option>`
       }),
     ]
-    return `<select class="provider-select" id="${esc(selectId)}">${opts.join('')}</select>`
+    const effOpts = [
+      `<option value="auto" ${chosenEffort === 'auto' ? 'selected' : ''}>${effortSupported ? 'Effort: Auto' : 'Effort: n/a'}</option>`,
+      ...['low', 'medium', 'high'].map((e) => `<option value="${e}" ${chosenEffort === e ? 'selected' : ''}>Effort: ${e}</option>`),
+    ]
+    return `
+      <select class="provider-select" id="${esc(prefix)}-prov-${esc(jobId)}" data-prov-group="${esc(prefix)}" data-prov-job="${esc(jobId)}" aria-label="Provider">${provOpts.join('')}</select>
+      <select class="provider-select" id="${esc(prefix)}-model-${esc(jobId)}" aria-label="Model" ${chosenProv === 'auto' ? 'disabled' : ''}>${buildModelOptionsHtml(chosenProv, currentModel)}</select>
+      <select class="provider-select compact" id="${esc(prefix)}-effort-${esc(jobId)}" aria-label="Effort" ${effortSupported ? '' : 'disabled'}>${effOpts.join('')}</select>`
   }
 
   const hold = details.hold || job.hold || null
@@ -2918,7 +2947,7 @@ function renderDetailsPane(job, details, { force = false } = {}) {
         </div>
         <p class="ha-reason">${esc(hold?.message || 'Task is paused and will not run until you resume it or switch providers.')}${hold?.retry_hint ? ` <strong>(${esc(hold.retry_hint)})</strong>` : ''}</p>
         <div class="provider-row">
-          ${buildProviderSelect(`resume-prov-${job.id}`, details.provider_override, hold?.provider)}
+          ${buildProviderControls('resume', job.id, details.provider_override, details.model_override, details.effort_override, hold?.provider)}
           <button type="button" class="btn primary" data-resume-job="${esc(job.id)}">Resume task</button>
           <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
         </div>
@@ -2926,15 +2955,16 @@ function renderDetailsPane(job, details, { force = false } = {}) {
       </section>`
     : ''
 
+  const activeOverrideSummary = [details.provider_override || 'auto', details.model_override, details.effort_override].filter(Boolean).join(' · ')
   const controlCardHtml = useApi && !isTerminalStage && details.stage !== 'on-hold'
     ? `<section class="det-card">
         <div class="det-head">
-          <h4>Provider &amp; Hold Controls</h4>
-          <span class="kbd-hint">Current: ${esc(details.provider_override || 'auto')}</span>
+          <h4>Provider, Model &amp; Hold</h4>
+          <span class="kbd-hint">Override: ${esc(activeOverrideSummary)}</span>
         </div>
         <div class="provider-row">
-          ${buildProviderSelect(`switch-prov-${job.id}`, details.provider_override)}
-          <button type="button" class="btn" data-switch-provider-job="${esc(job.id)}">Use provider</button>
+          ${buildProviderControls('switch', job.id, details.provider_override, details.model_override, details.effort_override)}
+          <button type="button" class="btn" data-switch-provider-job="${esc(job.id)}">Apply</button>
           <button type="button" class="btn" data-hold-job="${esc(job.id)}" style="margin-left:auto;color:var(--changes);border-color:color-mix(in srgb, var(--changes) 45%, var(--line))">Put on hold</button>
         </div>
         <div class="human-action-status" id="ctrl-status-${esc(job.id)}" style="display:none"></div>
@@ -3745,13 +3775,18 @@ document.addEventListener('click', async (e) => {
   const resumeEl = e.target.closest('[data-resume-job]')
   if (resumeEl && useApi) {
     const jobId = resumeEl.dataset.resumeJob || openJobId
-    const sel = $(`resume-prov-${jobId}`)
-    const provider = sel ? sel.value : 'auto'
+    const provider = $(`resume-prov-${jobId}`)?.value || 'auto'
+    const model = $(`resume-model-${jobId}`)?.value || 'auto'
+    const effort = $(`resume-effort-${jobId}`)?.value || 'auto'
     resumeEl.disabled = true
     const st = $(`hold-status-${jobId}`)
     try {
-      await postEvents(jobId, [{ type: 'resume', provider }])
-      if (st) { st.style.display = ''; st.textContent = `Resuming${provider !== 'auto' ? ` with ${provider}` : ''}…` }
+      await postEvents(jobId, [{ type: 'resume', provider, model, effort }])
+      if (st) {
+        const label = [provider !== 'auto' ? provider : '', model !== 'auto' ? model : '', effort !== 'auto' ? effort : ''].filter(Boolean).join(' / ')
+        st.style.display = ''
+        st.textContent = `Resuming${label ? ` with ${label}` : ''}…`
+      }
       setTimeout(() => poll(), 600)
     } catch (err) {
       resumeEl.disabled = false
@@ -3777,13 +3812,15 @@ document.addEventListener('click', async (e) => {
   const switchProvEl = e.target.closest('[data-switch-provider-job]')
   if (switchProvEl && useApi) {
     const jobId = switchProvEl.dataset.switchProviderJob || openJobId
-    const sel = $(`switch-prov-${jobId}`)
-    const provider = sel ? sel.value : 'auto'
+    const provider = $(`switch-prov-${jobId}`)?.value || 'auto'
+    const model = $(`switch-model-${jobId}`)?.value || 'auto'
+    const effort = $(`switch-effort-${jobId}`)?.value || 'auto'
     switchProvEl.disabled = true
     const st = $(`ctrl-status-${jobId}`)
     try {
-      await postEvents(jobId, [{ type: 'switch-provider', provider }])
-      if (st) { st.style.display = ''; st.textContent = `Provider set to ${provider}` }
+      await postEvents(jobId, [{ type: 'switch-provider', provider, model, effort }])
+      const label = [provider, model !== 'auto' ? model : '', effort !== 'auto' ? effort : ''].filter(Boolean).join(' · ')
+      if (st) { st.style.display = ''; st.textContent = `Override set: ${label}` }
       setTimeout(() => { switchProvEl.disabled = false; poll() }, 600)
     } catch (err) {
       switchProvEl.disabled = false
@@ -4187,7 +4224,38 @@ setMainTab(mainTab)
 setSideTab(sideTab)
 document.addEventListener('change', (e) => {
   const sel = e.target.closest('[data-term-theme-select]')
-  if (sel) applyTermTheme(sel.value)
+  if (sel) { applyTermTheme(sel.value); return }
+  const provSel = e.target.closest('[data-prov-group]')
+  if (provSel) {
+    const prefix = provSel.dataset.provGroup
+    const jobId = provSel.dataset.provJob
+    const chosenProv = provSel.value
+    const provs = availableProviders.length
+      ? availableProviders
+      : [
+          { name: 'claude', supports_effort: true, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] },
+          { name: 'codex', supports_effort: true, models: ['default', 'gpt-5.4', 'gpt-5.4-mini'] },
+          { name: 'gemini', supports_effort: false, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+        ]
+    const p = provs.find((x) => x.name === chosenProv) || null
+    const modelSel = $(`${prefix}-model-${jobId}`)
+    if (modelSel) {
+      const models = p ? (p.models || []) : []
+      modelSel.disabled = chosenProv === 'auto'
+      modelSel.innerHTML = [
+        '<option value="auto" selected>Model: Auto</option>',
+        ...models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`),
+      ].join('')
+    }
+    const effortSel = $(`${prefix}-effort-${jobId}`)
+    if (effortSel) {
+      const supp = chosenProv === 'auto' || p?.supports_effort !== false
+      effortSel.disabled = !supp
+      if (!supp) effortSel.value = 'auto'
+      const firstOpt = effortSel.querySelector('option[value="auto"]')
+      if (firstOpt) firstOpt.textContent = supp ? 'Effort: Auto' : 'Effort: n/a'
+    }
+  }
 })
 delibTerm.bindScroll()
 drawerTerm.bindScroll()
