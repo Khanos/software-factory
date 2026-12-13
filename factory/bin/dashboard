@@ -11,6 +11,7 @@ import { readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { jobWorktreePath, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
+import { probeProviders } from "../lib/probe.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const FACTORY_HOME = resolveFactoryHome();
@@ -563,7 +564,13 @@ function startServer(opts) {
 
     if (req.method === "GET" && pathname === "/api/providers") {
       const cfg = readJsonSafe(path.join(FACTORY_HOME, "factory", "config.json"), {});
-      const cache = readJsonSafe(path.join(opts.jobsDir, ".probe-cache.json"), null);
+      const cachePath = path.join(opts.jobsDir, ".probe-cache.json");
+      let cache = readJsonSafe(cachePath, null);
+      if (parsed.searchParams.get("refresh") === "1") {
+        try {
+          cache = await probeProviders(cfg, { cachePath, forceRefresh: true });
+        } catch {}
+      }
       const probed = cache?.providers || {};
       const providers = Object.entries(cfg.providers || {})
         .filter(([, pcfg]) => pcfg?.enabled !== false)
@@ -571,6 +578,8 @@ function startServer(opts) {
           const p = probed[name] || null;
           const configuredModels = Array.isArray(pcfg?.models) ? pcfg.models : [];
           const liveModels = p && Array.isArray(p.models) && p.models.length ? p.models : configuredModels;
+          const rawReason = p?.reason || p?.error || null;
+          const shortReason = rawReason ? String(rawReason).split(":")[0].trim() : null;
           return {
             name,
             kind: pcfg?.kind || "",
@@ -578,10 +587,12 @@ function startServer(opts) {
             supports_effort: Boolean(pcfg?.supports_effort),
             models: liveModels,
             configured_models: configuredModels,
-            error: p?.error || null,
+            reason: shortReason,
+            error: rawReason,
           };
         });
-      return sendJson(res, 200, { providers, effort_levels: ["low", "medium", "high"] });
+      const availableCount = providers.filter((p) => p.available === true).length;
+      return sendJson(res, 200, { providers, available_count: availableCount, probed: Boolean(cache), effort_levels: ["low", "medium", "high"] });
     }
 
     if (req.method === "GET" && pathname === "/api/listener") {

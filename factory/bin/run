@@ -444,17 +444,21 @@ async function runQueue(jobFilter, profile, { asyncVisual = false } = {}) {
     .filter(([, info]) => info.available)
     .map(([name, info]) => `${name}(${info.models.length})`)
     .join(", ");
-  if (!availSummary) throw new FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect");
+  const active = localActiveJobs(jobFilter);
+  if (!availSummary) {
+    if (!active.length && !hasPendingEvents(JOBS)) return 0;
+    throw new FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect");
+  }
   console.log(`factory: providers available: ${availSummary} [profile=${profile}]`);
 
   const unhealthy = new Set();
   await drainAllEvents(availability, profile, unhealthy, { asyncVisual });
-  const active = localActiveJobs(jobFilter);
-  for (const job of active) {
+  const activeAfterDrain = localActiveJobs(jobFilter);
+  for (const job of activeAfterDrain) {
     if (job.target_repos?.length) ensureReposContext(job.target_repos, JOBS, CONFIG, { factoryHome: REPO });
     await runJob(job.id, availability, profile, unhealthy);
   }
-  if (active.length) process.stdout.write(factory("job", "summary", ...active.map((j) => j.id)).stdout);
+  if (activeAfterDrain.length) process.stdout.write(factory("job", "summary", ...activeAfterDrain.map((j) => j.id)).stdout);
   return 0;
 }
 

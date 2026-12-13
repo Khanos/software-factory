@@ -972,6 +972,12 @@
   }
   .provider-select.compact { min-width: 120px; }
   .provider-select:disabled { opacity: .5; cursor: not-allowed; }
+  .provider-warn {
+    margin: 8px 0 10px; padding: 8px 10px; border-radius: 7px;
+    background: color-mix(in srgb, var(--human) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--human) 42%, var(--line));
+    font-size: 11.5px; line-height: 1.45; color: var(--human);
+  }
   .term-hold-banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     padding: 8px 14px; background: color-mix(in srgb, var(--t-amber) 14%, var(--t-bar));
@@ -1295,6 +1301,7 @@ const branchChatByJob = new Map() // jobId -> { messages: [], pending: null | { 
 const draftBranchChat = new Map() // jobId -> text
 let lastDetailsRenderKey = ''
 let availableProviders = []
+let providersMeta = { available_count: null, probed: false }
 let draftVisualFeedback = ''
 
 const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
@@ -2663,6 +2670,7 @@ async function poll() {
           if (pres.ok) {
             const pdata = await pres.json()
             availableProviders = Array.isArray(pdata.providers) ? pdata.providers : []
+            providersMeta = { available_count: pdata.available_count ?? null, probed: Boolean(pdata.probed) }
           }
         } catch {}
       }
@@ -2887,7 +2895,7 @@ function renderDetailsPane(job, details, { force = false } = {}) {
   }
   const chatState = branchChatByJob.get(job.id) || { messages: [], pending: null }
   const openDiffKeys = [...openDiffs.entries()].filter(([k, v]) => k.startsWith(`${job.id}::`) && v.open).map(([k, v]) => [k, v.loading, v.diff?.length || 0, v.error || ''])
-  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.model_override, details.effort_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length])
+  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.model_override, details.effort_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length, providersMeta.available_count])
   if (!force && renderKey === lastDetailsRenderKey) return
   lastDetailsRenderKey = renderKey
 
@@ -2922,9 +2930,11 @@ function renderDetailsPane(job, details, { force = false } = {}) {
     const provOpts = [
       `<option value="auto" ${chosenProv === 'auto' ? 'selected' : ''}>Provider: Auto</option>`,
       ...provs.map((p) => {
-        const tag = p.available === true ? 'available' : p.available === false ? 'unavailable' : 'configured'
+        const reasonTag = p.available === false && p.reason ? ` · ${p.reason}` : ''
+        const tag = p.available === true ? 'available' : p.available === false ? `unavailable${reasonTag}` : 'configured'
         const lim = failedProvider && p.name === failedProvider ? ' · limit hit' : ''
-        return `<option value="${esc(p.name)}" ${chosenProv === p.name ? 'selected' : ''}>${esc(p.name)} (${tag}${lim})</option>`
+        const dis = p.available === false ? 'disabled' : ''
+        return `<option value="${esc(p.name)}" ${chosenProv === p.name ? 'selected' : ''} ${dis}>${esc(p.name)} (${esc(tag + lim)})</option>`
       }),
     ]
     const effOpts = [
@@ -2939,6 +2949,11 @@ function renderDetailsPane(job, details, { force = false } = {}) {
 
   const hold = details.hold || job.hold || null
   const isTerminalStage = ['pr-ready', 'merged', 'rejected'].includes(details.stage)
+  const noneAvailable = providersMeta.probed && providersMeta.available_count === 0
+  const noneAvailReasons = availableProviders.map((p) => `${p.name}: ${p.reason || 'unavailable'}`).join(' · ')
+  const noneAvailBanner = noneAvailable
+    ? `<div class="provider-warn">⚠ No providers are currently available (${esc(noneAvailReasons)}). Wait for quota reset or configure a provider CLI, then click <strong>Refresh providers</strong>.</div>`
+    : ''
   const holdCardHtml = details.stage === 'on-hold'
     ? `<section class="hold-action-card">
         <div class="det-head">
@@ -2946,9 +2961,11 @@ function renderDetailsPane(job, details, { force = false } = {}) {
           <span class="cer-badge big_or_fuzzy">ON HOLD · ${esc(hold?.resume_stage || 'build')}</span>
         </div>
         <p class="ha-reason">${esc(hold?.message || 'Task is paused and will not run until you resume it or switch providers.')}${hold?.retry_hint ? ` <strong>(${esc(hold.retry_hint)})</strong>` : ''}</p>
+        ${noneAvailBanner}
         <div class="provider-row">
           ${buildProviderControls('resume', job.id, details.provider_override, details.model_override, details.effort_override, hold?.provider)}
-          <button type="button" class="btn primary" data-resume-job="${esc(job.id)}">Resume task</button>
+          <button type="button" class="btn primary" data-resume-job="${esc(job.id)}" ${noneAvailable ? 'disabled' : ''}>Resume task</button>
+          <button type="button" class="btn" data-refresh-providers>Refresh providers</button>
           <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
         </div>
         <div class="human-action-status" id="hold-status-${esc(job.id)}" style="display:none"></div>
@@ -3770,6 +3787,22 @@ document.addEventListener('click', async (e) => {
   }
   if (e.target.closest('[data-open-details-tab]')) {
     setWsTab('details')
+    return
+  }
+  const refreshProvEl = e.target.closest('[data-refresh-providers]')
+  if (refreshProvEl && useApi) {
+    refreshProvEl.disabled = true
+    refreshProvEl.textContent = 'Probing…'
+    try {
+      const pres = await fetch(apiUrl('/api/providers?refresh=1'), { cache: 'no-store' })
+      if (pres.ok) {
+        const pdata = await pres.json()
+        availableProviders = Array.isArray(pdata.providers) ? pdata.providers : []
+        providersMeta = { available_count: pdata.available_count ?? null, probed: Boolean(pdata.probed) }
+        const freshJob = jobs.find((j) => j.id === openJobId)
+        if (freshJob && currentDetails) renderDetailsPane(freshJob, currentDetails, { force: true })
+      }
+    } catch {}
     return
   }
   const resumeEl = e.target.closest('[data-resume-job]')
