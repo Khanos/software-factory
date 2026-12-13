@@ -151,9 +151,10 @@ export function buildStagePrompt(repo, config, job, jobDir, role, outputFile, bo
 }
 
 function defaultExec(invocation, prompt) {
-  const res = spawnSync(invocation.argv[0], invocation.argv.slice(1), {
+  const args = invocation.prompt_flag ? [...invocation.argv.slice(1), invocation.prompt_flag, prompt] : invocation.argv.slice(1);
+  const res = spawnSync(invocation.argv[0], args, {
     cwd: invocation.cwd,
-    input: prompt,
+    input: invocation.prompt_flag ? undefined : prompt,
     encoding: "utf-8",
     maxBuffer: 20 * 1024 * 1024,
   });
@@ -163,7 +164,8 @@ function defaultExec(invocation, prompt) {
 
 export function defaultExecStream(invocation, prompt, { onLine = null, onSpawn = null } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(invocation.argv[0], invocation.argv.slice(1), {
+    const args = invocation.prompt_flag ? [...invocation.argv.slice(1), invocation.prompt_flag, prompt] : invocation.argv.slice(1);
+    const child = spawn(invocation.argv[0], args, {
       cwd: invocation.cwd,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -201,7 +203,8 @@ export function defaultExecStream(invocation, prompt, { onLine = null, onSpawn =
       resolve([code ?? 1, stdout, stderr]);
     });
     try {
-      child.stdin.end(prompt);
+      if (invocation.prompt_flag) child.stdin.end();
+      else child.stdin.end(prompt);
     } catch {}
   });
 }

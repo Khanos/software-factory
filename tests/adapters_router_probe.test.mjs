@@ -34,6 +34,12 @@ test("adapters: buildInvocation handles all providers and omits --model for defa
     const gemini = buildInvocation(CONFIG.providers.gemini, { provider: "gemini", model: "gemini-2.5-pro", effort: "high", tier: "frontier" }, { access: "workspace-write", worktree: tmp, scratchDir: tmp });
     assert.ok(gemini.argv.includes("yolo"));
     assert.equal(gemini.effort_applied, "unsupported");
+
+    const agy = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-medium", effort: "medium", tier: "standard" }, { access: "workspace-write", worktree: tmp, scratchDir: tmp });
+    assert.equal(agy.prompt_flag, "-p");
+    assert.ok(agy.argv.includes("--mode") && agy.argv.includes("auto"));
+    assert.ok(agy.argv.includes("--model") && agy.argv.includes("gemini-4-neon-medium"));
+    assert.ok(agy.argv.includes("--effort") && agy.argv.includes("medium"));
   });
 });
 
@@ -50,6 +56,14 @@ test("adapters: parseInvocationResult parses Claude and Codex outputs and usage"
     assert.equal(xParsed.ok, true);
     assert.equal(xParsed.usage.input_tokens, 160);
     assert.equal(xParsed.usage.cache_read_tokens, 40);
+
+    const agyInv = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-medium", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    const agyOut = JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "# AGY\n\n## Summary\n- ok", usage: { input_tokens: 500, output_tokens: 75, cache_read_tokens: 100 } } }) + "\n";
+    const aParsed = parseInvocationResult(agyInv, 0, agyOut, "");
+    assert.equal(aParsed.ok, true);
+    assert.equal(aParsed.report, "# AGY\n\n## Summary\n- ok");
+    assert.equal(aParsed.usage.input_tokens, 500);
+    assert.equal(aParsed.usage.output_tokens, 75);
   });
 });
 

@@ -58,6 +58,15 @@ export function buildInvocation(providerCfg, target, { access, worktree, scratch
     return { kind, target, argv, cwd: worktree, effort_applied: effortApplied, result_file: null };
   }
 
+  if (kind === "agy-cli") {
+    const argv = [binary, "--output-format", "stream-json"];
+    if (access === "workspace-write") argv.push("--mode", "auto", "--dangerously-skip-permissions");
+    else argv.push("--mode", "plan");
+    if (target.model && target.model !== "default") argv.push("--model", target.model);
+    if (supportsEffort && target.effort) argv.push("--effort", target.effort);
+    return { kind, target, argv, cwd: worktree, effort_applied: effortApplied, result_file: null, prompt_flag: "-p" };
+  }
+
   throw new Error(`unsupported provider kind ${JSON.stringify(kind)}`);
 }
 
@@ -196,6 +205,39 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
     return { ok: true, report, usage, error_detail: "" };
   }
 
+  if (invocation.kind === "agy-cli") {
+    let resultObj = null;
+    const deltas = [];
+    for (const raw of (stdout || "").split("\n")) {
+      const line = raw.trim();
+      if (!line.startsWith("{")) continue;
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      if (ev.event === "result" && ev.result && typeof ev.result === "object") {
+        resultObj = ev.result;
+      } else if (ev.event === "step_update" && ev.step_update?.step_type === "agent_response" && typeof ev.step_update.text_delta === "string") {
+        deltas.push(ev.step_update.text_delta);
+      }
+    }
+    const usage = resultObj?.usage
+      ? {
+          input_tokens: Number(resultObj.usage.input_tokens || 0),
+          output_tokens: Number(resultObj.usage.output_tokens || 0),
+          cache_read_tokens: Number(resultObj.usage.cache_read_tokens || 0),
+          cache_write_tokens: 0,
+        }
+      : null;
+    if (resultObj?.status === "ERROR") {
+      return { ok: false, report: null, usage, error_detail: resultObj.error || stderr.trim() || "agy error" };
+    }
+    if (exitCode !== 0) {
+      return { ok: false, report: null, usage, error_detail: resultObj?.error || stderr.trim() || stdout.trim() || `exit ${exitCode}` };
+    }
+    const report = String(resultObj?.response || deltas.join("") || "").trim();
+    if (!report) return { ok: false, report: null, usage, error_detail: "empty agy output" };
+    return { ok: true, report, usage, error_detail: "" };
+  }
+
   throw new Error(`unsupported provider kind ${JSON.stringify(invocation.kind)}`);
 }
 
@@ -276,6 +318,29 @@ export function summarizeStreamLine(kind, stream, rawLine) {
     }
     if (obj.type === "error" || obj.error) {
       return `error: ${obj.message || obj.error?.message || JSON.stringify(obj.error)}`;
+    }
+    return null;
+  }
+
+  if (kind === "agy-cli") {
+    if (obj.event === "result" && obj.result) {
+      if (obj.result.status === "ERROR") return `error: ${obj.result.error || "agy failed"}`;
+      const u = obj.result.usage;
+      const firstHeading = String(obj.result.response || "").split("\n").find((l) => l.trim().startsWith("#")) || "";
+      const head = firstHeading ? `report ready: ${firstHeading.replace(/^#+\s*/, "").trim()}` : "report ready";
+      return u ? `${head} (tokens: in=${u.input_tokens || 0} out=${u.output_tokens || 0})` : head;
+    }
+    if (obj.event === "step_update" && obj.step_update) {
+      const su = obj.step_update;
+      if (su.tool_name || su.step_type === "tool_call") {
+        const name = su.tool_name || su.name || "tool";
+        const detail = su.command || su.path || su.file_path || "";
+        return detail ? `tool: ${name} (${String(detail).slice(0, 140)})` : `tool: ${name}`;
+      }
+      if (su.step_type === "thinking" && su.text_delta && su.state === "DONE") {
+        return `[thinking] ${String(su.text_delta).replace(/\s+/g, " ").trim().slice(0, 220)}`;
+      }
+      return null;
     }
     return null;
   }

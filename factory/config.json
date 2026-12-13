@@ -37,8 +37,32 @@
         "gpt-5.4-mini"
       ]
     },
+    "antigravity": {
+      "kind": "agy-cli",
+      "binary": "agy",
+      "auth_env_any": [],
+      "auth_paths": ["~/.gemini/antigravity-cli"],
+      "supports_effort": true,
+      "health_check": [
+        "agy", "--output-format", "stream-json", "--mode", "plan", "--model", "gemini-4-carbon-low", "-p", "Reply with OK"
+      ],
+      "models": [
+        "gemini-4-neon-high",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-low",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-medium",
+        "claude-opus-5-5-high",
+        "claude-opus-5-5-medium",
+        "claude-sonnet-5-5-medium"
+      ]
+    },
     "gemini": {
       "kind": "gemini-cli",
+      "enabled": false,
       "binary": "gemini",
       "auth_env_any": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
       "auth_paths": ["~/.gemini"],
@@ -66,6 +90,7 @@
   "tiers": {
     "fast": [
       { "provider": "claude", "model": "claude-haiku-5-5" },
+      { "provider": "antigravity", "model": "gemini-4-carbon-low" },
       { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4-mini" },
       { "provider": "gemini", "model": "gemini-2.5-flash" },
@@ -73,12 +98,16 @@
     ],
     "standard": [
       { "provider": "claude", "model": "claude-sonnet-5-5" },
+      { "provider": "antigravity", "model": "gemini-4-neon-medium" },
+      { "provider": "antigravity", "model": "claude-sonnet-5-5-medium" },
       { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4" },
       { "provider": "gemini", "model": "gemini-2.5-pro" }
     ],
     "frontier": [
       { "provider": "claude", "model": "claude-opus-5-5" },
+      { "provider": "antigravity", "model": "gemini-4-neon-high" },
+      { "provider": "antigravity", "model": "claude-opus-5-5-high" },
       { "provider": "codex", "model": "default" },
       { "provider": "codex", "model": "gpt-5.4" },
       { "provider": "gemini", "model": "gemini-2.5-pro" }
