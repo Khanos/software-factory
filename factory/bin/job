@@ -712,7 +712,7 @@ async function main(argv) {
         retry_hint: retryHint || null,
         message: message || (reason === "manual" ? "Put on hold by operator." : `Paused (${reason}).`),
         resume_stage: resumeStage,
-        at: nowIso(),
+        at: utcNowIso(),
       };
       if (job.stage !== "on-hold") job.stage = "on-hold";
       saveJob(job);
