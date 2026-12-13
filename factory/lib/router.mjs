@@ -95,7 +95,7 @@ export function resolveStage(
 
   let escalated = false;
   if (role === "builder" && roundNum > 1) {
-    const [newTier, newEffort] = stepUp(tier, effort, roundNum - 1);
+    const [newTier, newEffort] = stepUp(tier, effort, Math.min(2, roundNum - 1));
     escalated = newTier !== tier || newEffort !== effort;
     tier = newTier;
     effort = newEffort;

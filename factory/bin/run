@@ -338,12 +338,27 @@ async function runJob(jobId, availability, profile, unhealthy) {
       }
     } else if (stage === "review") {
       const rd = path.join(folder, `round-${job.round}`);
+      fs.mkdirSync(rd, { recursive: true });
+      const prevRd = job.round > 1 ? path.join(folder, `round-${job.round - 1}`) : null;
+      const isHighStakes = job.ceremony?.level === "high_stakes";
       const reviewers = Object.keys(job.agents?.reviewers || {});
       for (const r of reviewers) {
         const rp = path.join(rd, `review-${r}.md`);
-        if (!fs.existsSync(rp)) {
-          atomicWriteText(rp, await runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
+        if (fs.existsSync(rp)) continue;
+        // Carry forward PASS verdicts from the prior round to avoid redundant token spend
+        // (always re-run security reviewer in high_stakes ceremony).
+        const prevPath = prevRd ? path.join(prevRd, `review-${r}.md`) : null;
+        if (prevPath && fs.existsSync(prevPath) && !(isHighStakes && r === "security")) {
+          const prevFirst = fs.readFileSync(prevPath, "utf-8").split("\n")[0]?.trim() || "";
+          if (prevFirst === "VERDICT: PASS") {
+            atomicWriteText(
+              rp,
+              `VERDICT: PASS\n\n## Summary\n- Carried forward from round ${job.round - 1} (no findings in prior round).\n\n## Findings\nNone.\n`,
+            );
+            continue;
+          }
         }
+        atomicWriteText(rp, await runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
       }
       const refreshed = loadJob(jobId);
       const anyChanges = Object.values(refreshed.reviews || {}).includes("CHANGES");

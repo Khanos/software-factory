@@ -130,7 +130,14 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
       }
     }
     if (exitCode !== 0) {
-      const detail = (stderr || "").trim() || (stdout || "").trim() || "codex exited non-zero";
+      let errMsg = "";
+      for (const ev of events) {
+        if (ev.type === "error" || ev.error) {
+          errMsg = String(ev.message || ev.error?.message || (typeof ev.error === "string" ? ev.error : "") || "").trim() || errMsg;
+        }
+      }
+      const rawFallback = (stderr || "").trim() || (stdout || "").trim();
+      const detail = errMsg || (rawFallback.length > 600 ? rawFallback.slice(-600) : rawFallback) || "codex exited non-zero";
       return { ok: false, report: null, usage, error_detail: detail };
     }
     let report = null;

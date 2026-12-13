@@ -114,19 +114,19 @@
     ]
   },
   "stage_routing": {
-    "intake": { "tier": "frontier", "effort": "medium" },
+    "intake": { "tier": "standard", "effort": "low" },
     "grill": {
-      "low":    { "tier": "standard", "effort": "medium" },
-      "medium": { "tier": "standard", "effort": "medium" },
-      "high":   { "tier": "frontier", "effort": "high" }
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "standard", "effort": "low" },
+      "high":   { "tier": "frontier", "effort": "medium" }
     },
-    "visualizer": { "tier": "standard", "effort": "medium" },
+    "visualizer": { "tier": "standard", "effort": "low" },
     "explore": { "tier": "fast", "effort": "low" },
     "retro": { "tier": "fast", "effort": "low" },
     "spec-writer": {
       "low":    { "tier": "fast",     "effort": "low" },
-      "medium": { "tier": "standard", "effort": "medium" },
-      "high":   { "tier": "frontier", "effort": "high" }
+      "medium": { "tier": "standard", "effort": "low" },
+      "high":   { "tier": "frontier", "effort": "medium" }
     },
     "builder": {
       "low":    { "tier": "fast",     "effort": "medium" },
@@ -135,24 +135,24 @@
     },
     "reviewer-code": {
       "low":    { "tier": "fast",     "effort": "low" },
-      "medium": { "tier": "standard", "effort": "medium" },
+      "medium": { "tier": "standard", "effort": "low" },
       "high":   { "tier": "frontier", "effort": "medium" }
     },
     "reviewer-ux": {
-      "low":    { "tier": "standard", "effort": "low" },
-      "medium": { "tier": "standard", "effort": "medium" },
-      "high":   { "tier": "frontier", "effort": "medium" }
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "fast",     "effort": "low" },
+      "high":   { "tier": "standard", "effort": "medium" }
     },
     "reviewer-ui": {
       "low":    { "tier": "fast",     "effort": "low" },
-      "medium": { "tier": "fast",     "effort": "medium" },
-      "high":   { "tier": "standard", "effort": "medium" }
+      "medium": { "tier": "fast",     "effort": "low" },
+      "high":   { "tier": "standard", "effort": "low" }
     },
-    "reviewer-security": { "tier": "frontier", "effort": "high" },
+    "reviewer-security": { "tier": "frontier", "effort": "medium" },
     "approver": {
-      "low":    { "tier": "standard", "effort": "medium" },
-      "medium": { "tier": "frontier", "effort": "medium" },
-      "high":   { "tier": "frontier", "effort": "high" }
+      "low":    { "tier": "fast",     "effort": "low" },
+      "medium": { "tier": "standard", "effort": "medium" },
+      "high":   { "tier": "frontier", "effort": "medium" }
     }
   },
   "labels": {
