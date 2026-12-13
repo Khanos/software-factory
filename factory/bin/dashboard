@@ -203,6 +203,69 @@ function collectFileDiff(repoPath, baseBranch, headRef, relFile) {
   return null;
 }
 
+function collectDescendantPids(rootPid) {
+  const out = new Set();
+  const queue = [Number(rootPid)];
+  while (queue.length) {
+    const parent = queue.shift();
+    if (!Number.isInteger(parent) || parent <= 0) continue;
+    const res = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf-8" });
+    if (res.status !== 0 || !res.stdout) continue;
+    for (const line of res.stdout.split("\n")) {
+      const child = Number(line.trim());
+      if (Number.isInteger(child) && child > 0 && child !== process.pid && !out.has(child)) {
+        out.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return [...out];
+}
+
+function killProcessTree(pid, pgid = null) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0 || numPid === process.pid) return [];
+  const targets = collectDescendantPids(numPid);
+  targets.push(numPid);
+  const groupTarget = process.platform !== "win32" && Number.isInteger(Number(pgid)) && Number(pgid) > 0 && Number(pgid) !== process.pid
+    ? Number(pgid)
+    : null;
+
+  const sendSig = (sig) => {
+    if (groupTarget) {
+      try { process.kill(-groupTarget, sig); } catch {}
+    }
+    for (const t of targets) {
+      try { process.kill(t, sig); } catch {}
+    }
+  };
+
+  sendSig("SIGTERM");
+  const timer = setTimeout(() => sendSig("SIGKILL"), 1500);
+  if (typeof timer.unref === "function") timer.unref();
+  return targets;
+}
+
+function stopActiveRunsForJob(dir, reasonText = "Stopped by user from dashboard.") {
+  const act = readActivitySummary(dir);
+  const killed = [];
+  for (const r of act?.active_runs || []) {
+    const pid = Number(r.pid);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    const pids = killProcessTree(pid, r.pgid || null);
+    for (const p of pids) if (!killed.includes(p)) killed.push(p);
+    appendActivity(dir, {
+      run: r.run,
+      role: r.role || "agent",
+      provider: r.provider || "",
+      stream: "stderr",
+      type: "line",
+      text: reasonText,
+    });
+  }
+  return { act, killed };
+}
+
 function listJobs(jobsDir) {
   if (!fs.existsSync(jobsDir)) return [];
   const jobs = [];
@@ -901,24 +964,7 @@ function startServer(opts) {
       try {
         fs.writeFileSync(path.join(dir, ".stop-requested"), JSON.stringify({ at: now, reason: "user_stopped" }) + "\n", "utf-8");
       } catch {}
-      const act = readActivitySummary(dir);
-      const killed = [];
-      for (const r of act?.active_runs || []) {
-        const pid = Number(r.pid);
-        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
-        try {
-          process.kill(pid, "SIGTERM");
-          killed.push(pid);
-        } catch {}
-        appendActivity(dir, {
-          run: r.run,
-          role: r.role || "agent",
-          provider: r.provider || "",
-          stream: "stderr",
-          type: "line",
-          text: "Stopped by user from dashboard.",
-        });
-      }
+      const { act, killed } = stopActiveRunsForJob(dir, "Stopped by user from dashboard.");
       job.hold = {
         reason: "user_stopped",
         provider: act?.latest_run?.provider_name || null,
@@ -941,6 +987,13 @@ function startServer(opts) {
       }
       if (!body || !Array.isArray(body.actions) || body.actions.length === 0) {
         return sendJson(res, 400, { error: "actions must be a non-empty array" });
+      }
+      if (body.actions.some((a) => a && a.type === "hold")) {
+        const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        try {
+          fs.writeFileSync(path.join(dir, ".stop-requested"), JSON.stringify({ at: now, reason: "hold" }) + "\n", "utf-8");
+        } catch {}
+        stopActiveRunsForJob(dir, "Paused by user (Put on hold).");
       }
       const eventsPath = path.join(dir, "events.jsonl");
       const seq = nextEventSeq(eventsPath);

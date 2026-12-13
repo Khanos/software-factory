@@ -137,6 +137,7 @@ export function analyzeActivity(entries) {
         cwd: ev.cwd || "",
         cmd: ev.cmd || "",
         pid: ev.pid || null,
+        pgid: ev.pgid || null,
         ts: ev.ts || "",
         last_line: "",
         last_ts: ev.ts || "",

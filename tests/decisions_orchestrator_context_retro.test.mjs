@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { ensureRepoContext, ensureReposContext } from "../factory/lib/context.mjs";
 import { extractArtifactBlock, extractDecisionsBlock, stripDecisionsBlock } from "../factory/lib/decisions.mjs";
-import { buildStagePrompt, executeStage, FactoryError, validateReport } from "../factory/lib/orchestrator.mjs";
+import { buildStagePrompt, executeStage, executeStageAsync, FactoryError, validateReport } from "../factory/lib/orchestrator.mjs";
 import { appendUniqueLessons, applyRetroOutputs, shouldRunRetro } from "../factory/lib/retro.mjs";
 import { resolveStage } from "../factory/lib/router.mjs";
 
@@ -185,6 +185,99 @@ test("retro: triggers properly, routes to fast tier, writes sequential ADRs, and
     const r3 = applyRetroOutputs(repoDir, { ...CONFIG, retro: { write_to_repo: false } }, job, jobDir, retroReport);
     assert.equal(r3.adr_path, path.join(jobDir, "adr.md"));
   });
+});
+
+test("orchestrator: provider rate-limit or CLI crash on dirty worktree preserves 100% of modified/untracked files and writes WIP patch", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-test-"));
+  try {
+    const wt = path.join(tmp, "wt");
+    const jobDir = path.join(tmp, "jobs", "001-wip");
+    fs.mkdirSync(wt, { recursive: true });
+    fs.mkdirSync(jobDir, { recursive: true });
+
+    const gitRun = (...args) => {
+      const r = spawnSync("git", args, {
+        cwd: wt,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" },
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout || "";
+    };
+    gitRun("init", "-b", "main");
+    fs.writeFileSync(path.join(wt, "app.js"), "export const v = 1;\n");
+    gitRun("add", ".");
+    gitRun("commit", "-m", "init");
+
+    // Simulate multi-round dirty worktree: modified tracked file + new untracked file
+    fs.writeFileSync(path.join(wt, "app.js"), "export const v = 2;\nexport const feature = true;\n");
+    fs.writeFileSync(path.join(wt, "untracked-work.js"), "export const keepMe = 42;\n");
+    fs.writeFileSync(path.join(jobDir, "task.md"), "# Task\n");
+
+    const job = { id: "001-wip", title: "Preserve WIP", round: 2, worktree: wt, intake: { complexity: "medium", risk: "medium" } };
+    const availability = {
+      providers: {
+        codex: { available: true, models: ["default"] },
+        claude: { available: true, models: ["claude-sonnet-5-5"] },
+      },
+    };
+
+    const gitCalls = [];
+    const spyGit = (cwd, ...args) => {
+      gitCalls.push(args);
+      assert.notEqual(args[0], "reset", "must NEVER call git reset on worktree");
+      assert.notEqual(args[0], "clean", "must NEVER call git clean on worktree");
+      return gitRun(...args);
+    };
+
+    // 1. Synchronous executeStage with provider rate limit + CLI crash
+    assert.throws(
+      () =>
+        executeStage({
+          repo: REPO,
+          config: CONFIG,
+          availability,
+          job,
+          jobDir,
+          role: "builder",
+          outputFile: "build.md",
+          execFn: () => [1, "", "error: You've hit your usage limit. try again at 2:15 PM."],
+          gitFn: spyGit,
+        }),
+      FactoryError,
+    );
+
+    // 2. Async executeStageAsync with CLI crash
+    await assert.rejects(
+      () =>
+        executeStageAsync({
+          repo: REPO,
+          config: CONFIG,
+          availability,
+          job,
+          jobDir,
+          role: "builder",
+          outputFile: "build.md",
+          execStreamFn: async () => [1, "", "segfault: CLI crashed unexpectedly"],
+          gitFn: spyGit,
+        }),
+      FactoryError,
+    );
+
+    // Verify 100% of modified and untracked files survived untouched
+    assert.equal(fs.readFileSync(path.join(wt, "app.js"), "utf-8"), "export const v = 2;\nexport const feature = true;\n");
+    assert.equal(fs.readFileSync(path.join(wt, "untracked-work.js"), "utf-8"), "export const keepMe = 42;\n");
+
+    // Verify WIP snapshot patch was written under round-2/
+    const round2Files = fs.readdirSync(path.join(jobDir, "round-2")).filter((f) => f.startsWith("wip-") && f.endsWith(".patch"));
+    assert.ok(round2Files.length >= 1, "expected at least one wip-*.patch snapshot");
+    const patchContent = fs.readFileSync(path.join(jobDir, "round-2", round2Files[0]), "utf-8");
+    assert.ok(patchContent.includes("+export const feature = true;"));
+    assert.ok(patchContent.includes("untracked-work.js"));
+    assert.ok(gitCalls.every((a) => a[0] !== "reset" && a[0] !== "clean"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("schema and skill symlink exist and are valid", () => {

@@ -39,7 +39,21 @@ test("adapters: buildInvocation handles all providers and omits --model for defa
     assert.equal(agy.prompt_flag, "-p");
     assert.ok(agy.argv.includes("--mode") && agy.argv.includes("auto"));
     assert.ok(agy.argv.includes("--model") && agy.argv.includes("gemini-4-neon-medium"));
-    assert.ok(agy.argv.includes("--effort") && agy.argv.includes("medium"));
+    assert.ok(!agy.argv.includes("--effort"), "suffixed agy model must not pass redundant/conflicting --effort");
+    assert.equal(agy.effort_applied, "medium");
+
+    // Conflicting effort override adapts model suffix when target variant exists in config
+    const agyAdapted = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-high", effort: "low", tier: "frontier" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.equal(agyAdapted.target.model, "gemini-4-neon-low");
+    assert.ok(agyAdapted.argv.includes("gemini-4-neon-low"));
+    assert.ok(!agyAdapted.argv.includes("--effort"));
+    assert.equal(agyAdapted.effort_applied, "low");
+
+    // When adapted variant doesn't exist, keeps model and strips conflicting --effort
+    const agyStripped = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "claude-sonnet-5-5-medium", effort: "low", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.equal(agyStripped.target.model, "claude-sonnet-5-5-medium");
+    assert.ok(!agyStripped.argv.includes("--effort"));
+    assert.equal(agyStripped.effort_applied, "medium");
   });
 });
 

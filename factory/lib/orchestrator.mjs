@@ -167,9 +167,10 @@ export function defaultExecStream(invocation, prompt, { onLine = null, onSpawn =
     const args = invocation.prompt_flag ? [...invocation.argv.slice(1), invocation.prompt_flag, prompt] : invocation.argv.slice(1);
     const child = spawn(invocation.argv[0], args, {
       cwd: invocation.cwd,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
-    if (onSpawn && child.pid) onSpawn(child.pid);
+    if (onSpawn && child.pid) onSpawn(child.pid, process.platform !== "win32" ? child.pid : null);
     let stdout = "";
     let stderr = "";
     let outBuf = "";
@@ -215,6 +216,71 @@ function defaultGit(cwd, ...args) {
     throw new FactoryError(`git ${args.join(" ")} failed: ${(res.stderr || res.stdout || "").trim()}`);
   }
   return res.stdout || "";
+}
+
+export function preserveWorktreeWip(worktree, jobDir, job, reason, gitFn = defaultGit) {
+  if (!worktree || !jobDir || !fs.existsSync(worktree)) return null;
+  let statusOut = "";
+  try {
+    statusOut = String(gitFn(worktree, "status", "--porcelain") || "");
+  } catch {
+    return null;
+  }
+  if (!statusOut.trim()) return null;
+
+  let trackedDiff = "";
+  try {
+    trackedDiff = String(gitFn(worktree, "diff", "--no-color", "HEAD") || "");
+  } catch {
+    try {
+      trackedDiff = String(gitFn(worktree, "diff", "--no-color") || "");
+    } catch {}
+  }
+
+  const roundNum = Math.max(1, Number(job?.round || 1));
+  const roundDir = path.join(jobDir, `round-${roundNum}`);
+  fs.mkdirSync(roundDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const patchName = `wip-${stamp}.patch`;
+  const patchPath = path.join(roundDir, patchName);
+
+  const untrackedBlocks = [];
+  for (const rawLine of statusOut.split("\n")) {
+    if (!rawLine.startsWith("?? ")) continue;
+    const rel = rawLine.slice(3).trim().replace(/^"|"$/g, "");
+    if (!rel) continue;
+    const full = path.join(worktree, rel);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.size <= 128 * 1024) {
+        const content = fs.readFileSync(full, "utf-8");
+        untrackedBlocks.push(`### Untracked file: ${rel}\n${content}\n`);
+      } else {
+        untrackedBlocks.push(`### Untracked path: ${rel} (${st.isDirectory() ? "dir" : `${st.size} bytes`})\n`);
+      }
+    } catch {}
+  }
+
+  const header = [
+    `# WIP Snapshot (worktree preserved intact)`,
+    `# Reason: ${reason || "error"}`,
+    `# Round: ${roundNum}`,
+    `# Worktree: ${worktree}`,
+    `# Captured: ${new Date().toISOString()}`,
+    `#`,
+    `# git status --porcelain:`,
+    ...statusOut.trimEnd().split("\n").map((l) => `#   ${l}`),
+    "",
+  ].join("\n");
+
+  const body = [
+    header,
+    trackedDiff.trimEnd(),
+    untrackedBlocks.length ? `\n# --- Untracked files ---\n${untrackedBlocks.join("\n")}` : "",
+  ].filter(Boolean).join("\n") + "\n";
+
+  fs.writeFileSync(patchPath, body, "utf-8");
+  return `round-${roundNum}/${patchName}`;
 }
 
 export function executeStage({
@@ -269,11 +335,6 @@ export function executeStage({
 
   for (let idx = 0; idx < plan.candidates.length; idx++) {
     const target = plan.candidates[idx];
-    let preHead = null;
-    if (access === "workspace-write") {
-      preHead = gitFn(worktree, "rev-parse", "HEAD").trim();
-    }
-
     const started = Date.now();
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `factory-${target.provider}-`));
     let exitCode, stdout, stderr, parsed;
@@ -332,6 +393,10 @@ export function executeStage({
 
       if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
         try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
+        if (access === "workspace-write") {
+          const snap = preserveWorktreeWip(worktree, jobDir, job, "user_stopped", gitFn);
+          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+        }
         const stopErr = new FactoryError(`${role} stopped by user`);
         stopErr.errorClass = "user_stopped";
         throw stopErr;
@@ -357,12 +422,12 @@ export function executeStage({
         circuit_open: isProviderErr,
       });
 
+      if (access === "workspace-write") {
+        const snap = preserveWorktreeWip(worktree, jobDir, job, errorClass, gitFn);
+        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+      }
       if (!isProviderErr) throw new FactoryError(lastError);
       circuit.add(`${target.provider}::${target.model}`);
-      if (access === "workspace-write" && preHead) {
-        gitFn(worktree, "reset", "--hard", preHead);
-        gitFn(worktree, "clean", "-fd");
-      }
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -425,11 +490,6 @@ export async function executeStageAsync({
 
   for (let idx = 0; idx < plan.candidates.length; idx++) {
     const target = plan.candidates[idx];
-    let preHead = null;
-    if (access === "workspace-write") {
-      preHead = gitFn(worktree, "rev-parse", "HEAD").trim();
-    }
-
     const started = Date.now();
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `factory-${target.provider}-`));
     const runId = makeRunId(role);
@@ -445,7 +505,7 @@ export async function executeStageAsync({
         scratchDir: scratch,
       });
       let startedLogged = false;
-      const logStart = (pid) => {
+      const logStart = (pid, pgid = null) => {
         if (startedLogged) return;
         startedLogged = true;
         appendActivity(jobDir, {
@@ -458,12 +518,13 @@ export async function executeStageAsync({
           effort_applied: invocation.effort_applied || target.effort || "",
           cwd: invocation.cwd || worktree || "",
           pid: pid || process.pid,
+          pgid: pgid || (process.platform !== "win32" && pid ? pid : null),
           type: "start",
           cmd: invocation.argv.slice(0, 6).join(" "),
         });
       };
       [exitCode, stdout, stderr] = await execStreamFn(invocation, prompt, {
-        onSpawn: (pid) => logStart(pid),
+        onSpawn: (pid, pgid) => logStart(pid, pgid),
         onLine: (stream, rawLine) => {
           if (!startedLogged) logStart(process.pid);
           const text = summarizeStreamLine(invocation.kind, stream, rawLine);
@@ -527,6 +588,10 @@ export async function executeStageAsync({
 
       if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
         try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
+        if (access === "workspace-write") {
+          const snap = preserveWorktreeWip(worktree, jobDir, job, "user_stopped", gitFn);
+          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+        }
         const stopErr = new FactoryError(`${role} stopped by user`);
         stopErr.errorClass = "user_stopped";
         throw stopErr;
@@ -552,12 +617,12 @@ export async function executeStageAsync({
         circuit_open: isProviderErr,
       });
 
+      if (access === "workspace-write") {
+        const snap = preserveWorktreeWip(worktree, jobDir, job, errorClass, gitFn);
+        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+      }
       if (!isProviderErr) throw new FactoryError(lastError);
       circuit.add(`${target.provider}::${target.model}`);
-      if (access === "workspace-write" && preHead) {
-        gitFn(worktree, "reset", "--hard", preHead);
-        gitFn(worktree, "clean", "-fd");
-      }
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }

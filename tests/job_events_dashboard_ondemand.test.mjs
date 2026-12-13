@@ -952,14 +952,55 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       assert.equal(afterUnhold.stage, "build");
       assert.equal(afterUnhold.provider_override, "claude");
 
-      // Immediate stop endpoint pauses job and writes .stop-requested
+      // Immediate stop endpoint kills active process tree (parent + child), pauses job, and writes .stop-requested
       fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify({ ...nhJob, stage: "build" }));
+      const childPidFile = path.join(jobDir, "grandchild.pid");
+      const dummyProc = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process"); const fs = require("node:fs");
+           const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"]);
+           fs.writeFileSync(${JSON.stringify(childPidFile)}, String(gc.pid));
+           setInterval(() => {}, 10000);`,
+        ],
+        { detached: process.platform !== "win32", stdio: "ignore" },
+      );
+      for (let i = 0; i < 40 && !fs.existsSync(childPidFile); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const gcPid = Number(fs.readFileSync(childPidFile, "utf-8").trim());
+      appendActivity(jobDir, {
+        run: "stop-tree-1",
+        role: "builder",
+        provider: "codex/default",
+        pid: dummyProc.pid,
+        pgid: process.platform !== "win32" ? dummyProc.pid : null,
+        type: "start",
+      });
       const stopRes = await fetch(`${base}/api/jobs/001-glow/stop`, { method: "POST" });
       assert.equal(stopRes.status, 200);
       const stopData = await stopRes.json();
       assert.equal(stopData.stage, "on-hold");
       assert.equal(stopData.resume_stage, "build");
       assert.equal(fs.existsSync(path.join(jobDir, ".stop-requested")), true);
+      const isAlive = (p) => {
+        try {
+          process.kill(p, 0);
+          try {
+            const stat = fs.readFileSync(`/proc/${p}/stat`, "utf-8");
+            if (/\)\s+Z\s/.test(stat)) return false;
+          } catch {}
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let i = 0; i < 20 && (isAlive(dummyProc.pid) || isAlive(gcPid)); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(isAlive(dummyProc.pid), false, "parent builder process should be terminated");
+      assert.equal(isAlive(gcPid), false, "descendant child process should be terminated");
     } finally {
       srv.proc.kill();
     }

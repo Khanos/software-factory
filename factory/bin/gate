@@ -51,7 +51,11 @@ function runChecks(worktree, script, jobDir) {
     const start = Date.now();
     const targetScript = script || CHECKS;
     const runId = makeRunId("gate");
-    const child = spawn("bash", [targetScript], { cwd: worktree, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", [targetScript], {
+      cwd: worktree,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     appendActivity(jobDir, {
       run: runId,
       role: "gate",
@@ -62,6 +66,7 @@ function runChecks(worktree, script, jobDir) {
       effort_applied: "",
       cwd: worktree || "",
       pid: child.pid || process.pid,
+      pgid: process.platform !== "win32" && child.pid ? child.pid : null,
       type: "start",
       cmd: `bash ${path.basename(targetScript)}`,
     });

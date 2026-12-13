@@ -62,9 +62,40 @@ export function buildInvocation(providerCfg, target, { access, worktree, scratch
     const argv = [binary, "--output-format", "stream-json"];
     if (access === "workspace-write") argv.push("--mode", "auto", "--dangerously-skip-permissions");
     else argv.push("--mode", "plan");
-    if (target.model && target.model !== "default") argv.push("--model", target.model);
-    if (supportsEffort && target.effort) argv.push("--effort", target.effort);
-    return { kind, target, argv, cwd: worktree, effort_applied: effortApplied, result_file: null, prompt_flag: "-p" };
+    let chosenModel = target.model;
+    let agyEffortApplied = effortApplied;
+    const suffixMatch = chosenModel && chosenModel !== "default"
+      ? String(chosenModel).match(/^(.*)-(none|low|medium|high|xhigh|max)$/)
+      : null;
+    if (suffixMatch) {
+      const [, base, modelEffort] = suffixMatch;
+      const configuredModels = Array.isArray(providerCfg.models) ? providerCfg.models : [];
+      if (supportsEffort && target.effort && target.effort !== modelEffort) {
+        const adapted = `${base}-${target.effort}`;
+        if (configuredModels.includes(adapted)) {
+          chosenModel = adapted;
+          agyEffortApplied = target.effort;
+        } else {
+          agyEffortApplied = modelEffort;
+        }
+      } else {
+        agyEffortApplied = modelEffort;
+      }
+      argv.push("--model", chosenModel);
+      // Do NOT pass --effort when the model ID already encodes an effort suffix (avoids agy conflict crash).
+    } else {
+      if (chosenModel && chosenModel !== "default") argv.push("--model", chosenModel);
+      if (supportsEffort && target.effort) argv.push("--effort", target.effort);
+    }
+    return {
+      kind,
+      target: { ...target, model: chosenModel },
+      argv,
+      cwd: worktree,
+      effort_applied: agyEffortApplied,
+      result_file: null,
+      prompt_flag: "-p",
+    };
   }
 
   throw new Error(`unsupported provider kind ${JSON.stringify(kind)}`);
