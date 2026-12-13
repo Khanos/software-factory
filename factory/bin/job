@@ -38,20 +38,21 @@ export const MARKER = "<!-- factory -->";
 export const ANSWER_MARKER = "<!-- factory-answer -->";
 
 export const TRANSITIONS = {
-  intake: new Set(["needs-info", "rejected", "grill", "spec", "build"]),
-  "needs-info": new Set(["intake", "rejected"]),
-  grill: new Set(["spec", "build", "rejected"]),
-  spec: new Set(["build"]),
-  build: new Set(["gate", "needs-human"]),
-  gate: new Set(["review", "build", "needs-human", "phase-check", "pr-ready"]),
-  "phase-check": new Set(["build", "review", "needs-human", "rejected"]),
-  review: new Set(["approve", "build", "needs-human"]),
-  approve: new Set(["pr-ready", "merging", "needs-human"]),
-  merging: new Set(["needs-human"]),
-  "needs-human": new Set(["build", "gate", "pr-ready", "merging", "rejected"]),
+  intake: new Set(["needs-info", "rejected", "grill", "spec", "build", "on-hold"]),
+  "needs-info": new Set(["intake", "rejected", "on-hold"]),
+  grill: new Set(["spec", "build", "rejected", "on-hold"]),
+  spec: new Set(["build", "on-hold"]),
+  build: new Set(["gate", "needs-human", "on-hold"]),
+  gate: new Set(["review", "build", "needs-human", "phase-check", "pr-ready", "on-hold"]),
+  "phase-check": new Set(["build", "review", "needs-human", "rejected", "on-hold"]),
+  review: new Set(["approve", "build", "needs-human", "on-hold"]),
+  approve: new Set(["pr-ready", "merging", "needs-human", "on-hold"]),
+  merging: new Set(["needs-human", "on-hold"]),
+  "needs-human": new Set(["build", "gate", "pr-ready", "merging", "rejected", "on-hold"]),
+  "on-hold": new Set(["intake", "needs-info", "grill", "spec", "build", "gate", "phase-check", "review", "approve", "needs-human", "rejected"]),
 };
 export const TERMINAL = new Set(["pr-ready", "merged", "rejected"]);
-export const WAITING = new Set(["needs-info", "grill", "phase-check", "needs-human"]);
+export const WAITING = new Set(["needs-info", "grill", "phase-check", "needs-human", "on-hold"]);
 
 export class Refused extends Error {
   constructor(message) {
@@ -692,6 +693,57 @@ async function main(argv) {
       fs.writeFileSync(path.join(getJobsDir(), job.id, "rejection.md"), `REJECTED\n\nBy @${operator()}.${body}`, "utf-8");
       saveJob(advanceJob(syncJob(job), "rejected"));
       console.log(`${job.id}: rejected`);
+    } else if (cmd === "hold" && args.length >= 1) {
+      const job = syncJob(resolveJob(args[0]));
+      if (TERMINAL.has(job.stage)) die(`${job.id} is already in terminal stage ${job.stage}`);
+      let reason = "manual";
+      let provider = "";
+      let retryHint = "";
+      for (let i = 1; i < args.length; i++) {
+        if (args[i] === "--reason" && args[i + 1] !== undefined) reason = args[++i];
+        else if (args[i] === "--provider" && args[i + 1] !== undefined) provider = args[++i];
+        else if (args[i] === "--retry-hint" && args[i + 1] !== undefined) retryHint = args[++i];
+      }
+      const message = readStdin().trim();
+      const resumeStage = job.stage === "on-hold" ? (job.hold?.resume_stage || "build") : job.stage;
+      job.hold = {
+        reason: reason || "manual",
+        provider: provider || null,
+        retry_hint: retryHint || null,
+        message: message || (reason === "manual" ? "Put on hold by operator." : `Paused (${reason}).`),
+        resume_stage: resumeStage,
+        at: nowIso(),
+      };
+      if (job.stage !== "on-hold") job.stage = "on-hold";
+      saveJob(job);
+      console.log(`${job.id}: on-hold (resume_stage=${resumeStage}, reason=${job.hold.reason})`);
+    } else if (cmd === "resume" && args.length >= 1) {
+      const job = syncJob(resolveJob(args[0]));
+      let provider = null;
+      let hasProvider = false;
+      for (let i = 1; i < args.length; i++) {
+        if (args[i] === "--provider" && args[i + 1] !== undefined) {
+          provider = args[++i].trim();
+          hasProvider = true;
+        }
+      }
+      if (hasProvider) {
+        job.provider_override = (!provider || provider === "auto") ? null : provider;
+      }
+      const targetStage = job.stage === "on-hold" ? (job.hold?.resume_stage || "build") : job.stage;
+      job.hold = null;
+      if (job.stage === "on-hold") {
+        job.stage = targetStage;
+        job.ended = null;
+      }
+      saveJob(job);
+      console.log(`${job.id}: resumed -> ${job.stage}${job.provider_override ? ` (provider=${job.provider_override})` : ""}`);
+    } else if (cmd === "provider" && args.length === 2) {
+      const job = syncJob(resolveJob(args[0]));
+      const prov = String(args[1] || "").trim();
+      job.provider_override = (!prov || prov === "auto") ? null : prov;
+      saveJob(job);
+      console.log(`${job.id}: provider_override=${job.provider_override || "auto"}`);
     } else if (cmd === "agents" && args.length === 2) {
       const job = syncJob(resolveJob(args[0]));
       if (job.stage !== "intake" || job.intake?.decision !== "ACCEPT") {

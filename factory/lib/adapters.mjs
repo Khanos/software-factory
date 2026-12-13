@@ -201,13 +201,19 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
 
 const ERROR_PATTERNS = [
   ["provider_rate_limit", /\b429\b|rate[\s_-]*limit|too many requests|resource[\s_-]*exhausted/i],
-  ["provider_quota", /insufficient[\s_-]*quota|quota[\s_-]*exceeded|billing|credit balance/i],
+  ["provider_quota", /insufficient[\s_-]*quota|quota[\s_-]*exceeded|usage[\s_-]*limit|hit your[\w\s]*limit|purchase more credits|billing|credit balance/i],
   ["provider_auth_deprecated", /no longer supported|please migrate to|GOOGLE_CLOUD_PROJECT/i],
   ["provider_model_unsupported", /not supported when using codex|model.*not supported|unsupported model|model_not_found|does not exist/i],
   ["provider_auth", /\b401\b|\b403\b|unauthorized|invalid[\s_-]*api[\s_-]*key|not logged in|authentication failed/i],
   ["provider_timeout", /timed[\s_-]*out|timeout|deadline[\s_-]*exceeded/i],
   ["provider_outage", /\b50[0234]\b|overloaded|service unavailable|connection refused|econnrefused|network error/i],
 ];
+
+export function extractRetryHint(text) {
+  const s = String(text || "");
+  const m = s.match(/(?:try again (?:at|in|after)\s+[^.\n]+|resets?\s+(?:at|in)\s+[^.\n]+)/i);
+  return m ? m[0].trim() : "";
+}
 
 export function classifyError(exitCode, stdout, stderr, { detail = "", invalidReport = false } = {}) {
   if (invalidReport) return ["task_invalid_report", false];

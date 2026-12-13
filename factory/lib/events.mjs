@@ -107,8 +107,11 @@ function isActionValidForStage(stage, actionType) {
   if (actionType === "continue-phase") return stage === "phase-check";
   if (actionType === "feedback") return stage === "needs-human" || stage === "phase-check";
   if (actionType === "approve" || actionType === "resume-gate") return stage === "needs-human";
+  if (actionType === "hold") return stage !== "on-hold";
+  if (actionType === "resume") return stage === "on-hold";
+  if (actionType === "switch-provider") return !["pr-ready", "merged", "rejected"].includes(stage);
   if (actionType === "ceremony") return ["intake", "grill", "needs-info"].includes(stage);
-  if (actionType === "reject") return ["needs-info", "grill", "phase-check", "needs-human"].includes(stage);
+  if (actionType === "reject") return ["needs-info", "grill", "phase-check", "needs-human", "on-hold"].includes(stage);
   if (["explore", "thread", "answer", "defer", "reopen"].includes(actionType)) {
     return ["needs-info", "grill", "needs-human"].includes(stage);
   }
@@ -290,6 +293,30 @@ export async function drainJobEvents(
         jobCmdFn("advance", job.id, "gate");
         stage = "gate";
         job.stage = stage;
+      } else if (atype === "hold") {
+        const reason = typeof action.reason === "string" && action.reason.trim() ? action.reason.trim() : "manual";
+        const msg = typeof action.text === "string" ? action.text.trim() : "";
+        jobCmdFn("hold", job.id, "--reason", reason, { stdin: msg });
+        stage = "on-hold";
+        job.stage = stage;
+      } else if (atype === "resume") {
+        const prov = typeof action.provider === "string" ? action.provider.trim() : "";
+        if (prov) jobCmdFn("resume", job.id, "--provider", prov);
+        else jobCmdFn("resume", job.id);
+        stage = job.hold?.resume_stage || "build";
+        job.stage = stage;
+        job.hold = null;
+        if (prov) job.provider_override = prov === "auto" ? null : prov;
+      } else if (atype === "switch-provider") {
+        const prov = typeof action.provider === "string" ? action.provider.trim() : "auto";
+        jobCmdFn("provider", job.id, prov || "auto");
+        job.provider_override = (!prov || prov === "auto") ? null : prov;
+        if (stage === "on-hold") {
+          jobCmdFn("resume", job.id, "--provider", prov || "auto");
+          stage = job.hold?.resume_stage || "build";
+          job.stage = stage;
+          job.hold = null;
+        }
       } else if (atype === "reject") {
         const raw = action.reason ?? action.text ?? "";
         const reason = typeof raw === "string" ? raw.trim() : "";

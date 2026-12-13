@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { appendActivity, makeRunId } from "./activity.mjs";
-import { buildInvocation, classifyError, parseInvocationResult, summarizeStreamLine } from "./adapters.mjs";
+import { buildInvocation, classifyError, extractRetryHint, parseInvocationResult, summarizeStreamLine } from "./adapters.mjs";
 import { ceremonyPromptBlock, normalizeCeremonyLevel } from "./ceremony.mjs";
 import {
   DecisionSchemaError,
@@ -251,6 +251,7 @@ export function executeStage({
       profile,
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
+      preferredProvider: job.provider_override || null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);
@@ -259,6 +260,7 @@ export function executeStage({
 
   const prompt = buildStagePrompt(repo, config, job, jobDir, role, outputFile, body, { extraContext, worktree });
   let lastError = "no candidates executed";
+  let lastErrMeta = null;
 
   for (let idx = 0; idx < plan.candidates.length; idx++) {
     const target = plan.candidates[idx];
@@ -325,6 +327,7 @@ export function executeStage({
 
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });
       lastError = `${target.provider}/${target.model} (${errorClass}): ${parsed.error_detail}`;
+      lastErrMeta = { errorClass, provider: target.provider, model: target.model, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
       appendRoutingEvent(jobDir, {
         role,
         round: job.round || 0,
@@ -353,7 +356,9 @@ export function executeStage({
     }
   }
 
-  throw new FactoryError(`${role} failed across all candidates: ${lastError}`);
+  const finalErr = new FactoryError(`${role} failed across all candidates: ${lastError}`);
+  if (lastErrMeta) Object.assign(finalErr, lastErrMeta);
+  throw finalErr;
 }
 
 export async function executeStageAsync({
@@ -393,6 +398,7 @@ export async function executeStageAsync({
       profile,
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
+      preferredProvider: job.provider_override || null,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);
@@ -401,6 +407,7 @@ export async function executeStageAsync({
 
   const prompt = buildStagePrompt(repo, config, job, jobDir, role, outputFile, body, { extraContext, worktree });
   let lastError = "no candidates executed";
+  let lastErrMeta = null;
 
   for (let idx = 0; idx < plan.candidates.length; idx++) {
     const target = plan.candidates[idx];
@@ -506,6 +513,7 @@ export async function executeStageAsync({
 
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });
       lastError = `${target.provider}/${target.model} (${errorClass}): ${parsed.error_detail}`;
+      lastErrMeta = { errorClass, provider: target.provider, model: target.model, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
       appendRoutingEvent(jobDir, {
         role,
         round: job.round || 0,
@@ -534,5 +542,7 @@ export async function executeStageAsync({
     }
   }
 
-  throw new FactoryError(`${role} failed across all candidates: ${lastError}`);
+  const finalErr = new FactoryError(`${role} failed across all candidates: ${lastError}`);
+  if (lastErrMeta) Object.assign(finalErr, lastErrMeta);
+  throw finalErr;
 }

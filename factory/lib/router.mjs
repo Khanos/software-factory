@@ -46,7 +46,7 @@ export function resolveStage(
   config,
   availability,
   role,
-  { complexity = null, risk = null, roundNum = 1, profile = "balanced", unhealthy = null, minTier = null } = {},
+  { complexity = null, risk = null, roundNum = 1, profile = "balanced", unhealthy = null, minTier = null, preferredProvider = null } = {},
 ) {
   if (!["balanced", "fast", "quality"].includes(profile)) {
     throw new RoutingError(`unknown routing profile ${JSON.stringify(profile)}`);
@@ -98,6 +98,29 @@ export function resolveStage(
   const tiersCfg = config?.tiers || {};
   const seen = new Set();
   const candidates = [];
+
+  if (preferredProvider) {
+    for (const candidateTier of fallbackTierOrder(tier)) {
+      for (const item of tiersCfg[candidateTier] || []) {
+        if (item.provider !== preferredProvider) continue;
+        const key = `${item.provider}::${item.model}`;
+        if (!seen.has(key) && isAvailable(availability, item.provider, item.model, unhealthySet)) {
+          seen.add(key);
+          candidates.push({ provider: item.provider, model: item.model, effort, tier: candidateTier });
+        }
+      }
+    }
+    const pinfo = availability?.providers?.[preferredProvider];
+    if (pinfo?.available && Array.isArray(pinfo.models)) {
+      for (const model of pinfo.models) {
+        const key = `${preferredProvider}::${model}`;
+        if (!seen.has(key) && isAvailable(availability, preferredProvider, model, unhealthySet)) {
+          seen.add(key);
+          candidates.push({ provider: preferredProvider, model, effort, tier });
+        }
+      }
+    }
+  }
 
   for (const ov of rule.override || []) {
     const key = `${ov.provider}::${ov.model}`;

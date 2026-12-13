@@ -944,6 +944,38 @@
   .card-human-reason .chr-body {
     color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
+  .card.hold {
+    border-color: color-mix(in srgb, var(--changes) 55%, var(--line));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--changes) 25%, transparent);
+  }
+  .card-hold-box {
+    margin: 8px 0 4px; padding: 7px 9px; border-radius: 7px;
+    background: color-mix(in srgb, var(--changes) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--changes) 40%, var(--line));
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .card-hold-box .ch-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--changes); margin-bottom: 3px;
+  }
+  .card-hold-box .ch-body { color: var(--text); font-size: 11px; }
+  .hold-action-card {
+    border: 1px solid var(--changes); border-radius: 10px; padding: 14px 16px;
+    background: color-mix(in srgb, var(--changes) 8%, var(--card));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--changes) 22%, transparent);
+  }
+  .hold-action-card .ha-reason { margin: 6px 0 12px; font-size: 12.5px; line-height: 1.5; color: var(--text); word-break: break-word; }
+  .provider-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  .provider-select {
+    font-family: var(--mono); font-size: 11.5px; padding: 5px 9px; border-radius: 7px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); min-width: 190px;
+  }
+  .term-hold-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 14px; background: color-mix(in srgb, var(--t-amber) 14%, var(--t-bar));
+    border-bottom: 1px solid color-mix(in srgb, var(--t-amber) 40%, var(--t-line));
+    font-family: var(--mono); font-size: 11.5px; color: var(--t-amber); flex-shrink: 0;
+  }
   .human-action-card {
     border: 1px solid var(--human); border-radius: 10px; padding: 14px 16px;
     background: color-mix(in srgb, var(--human) 7%, var(--card));
@@ -1176,6 +1208,7 @@
         </div>
         <div class="term-progress" aria-hidden="true"></div>
         <div class="term-meta" id="d-term-meta" style="display:none"></div>
+        <div class="term-hold-banner" id="d-term-hold"></div>
         <div class="term-out" id="d-term-out"><div class="term-empty">No live terminal output for this job yet.</div></div>
         <button type="button" class="btn primary term-jump" id="btn-d-term-jump" style="display:none">↓ Jump to live</button>
       </section>
@@ -1197,7 +1230,7 @@ const COLUMNS = [
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-human', 'phase-check'], cls: 'human' },
+  { label: 'Needs human', who: 'you', stages: ['needs-human', 'phase-check', 'on-hold'], cls: 'human' },
   { label: 'Done', who: 'pr-ready · merged · rejected', stages: ['pr-ready', 'merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
@@ -1259,6 +1292,7 @@ const draftHumanFeedback = new Map() // jobId -> text
 const branchChatByJob = new Map() // jobId -> { messages: [], pending: null | { question, loading, error } }
 const draftBranchChat = new Map() // jobId -> text
 let lastDetailsRenderKey = ''
+let availableProviders = []
 let draftVisualFeedback = ''
 
 const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
@@ -1657,13 +1691,15 @@ function links(job) {
 function card(job, rounds) {
   const live = LIVE.has(job.stage)
   const human = job.stage === 'needs-human' || job.stage === 'phase-check'
+  const isHold = job.stage === 'on-hold'
   const done = job.stage === 'merged' || job.stage === 'rejected'
   const [num, ...slug] = job.id.split('-')
   const phases = Array.isArray(job.phases) ? job.phases : []
   const phaseLabel = job.stage === 'phase-check' && phases.length
     ? `phase ${Math.min(Number(job.current_phase || 1), phases.length)}/${phases.length}`
     : ''
-  const flag = job.stage === 'phase-check' ? `<span class="flag">${esc(phaseLabel || 'verify phase')}</span>`
+  const flag = isHold ? '<span class="flag wait">on hold</span>'
+    : job.stage === 'phase-check' ? `<span class="flag">${esc(phaseLabel || 'verify phase')}</span>`
     : job.stage === 'needs-human' ? '<span class="flag">your call</span>'
     : job.stage === 'grill' ? `<span class="flag wait">grill${job.grill_summary?.open ? ` (${job.grill_summary.open})` : ''}</span>`
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
@@ -1699,7 +1735,7 @@ function card(job, rounds) {
       </div>`
     : ''
   return `
-    <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
+    <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${isHold ? 'hold' : ''} ${done ? 'done' : ''} ${job.stage}"
              data-job="${esc(job.id)}" tabindex="0">
       <div class="card-top">
         ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
@@ -1714,7 +1750,15 @@ function card(job, rounds) {
       ${liveBox}
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human && job.stage === 'needs-human'
+      ${isHold
+        ? `<div class="card-hold-box">
+            <div class="ch-head">
+              <span>${esc(job.hold?.reason === 'provider_quota' || job.hold?.reason === 'provider_rate_limit' ? `Usage limit · ${job.hold?.provider || 'provider'}` : `On hold · ${job.hold?.resume_stage || 'paused'}`)}</span>
+              <span>Switch or resume →</span>
+            </div>
+            <div class="ch-body">${esc(job.hold?.retry_hint ? `${job.hold.retry_hint} · paused at ${job.hold.resume_stage || 'build'}` : (job.hold?.message || 'Paused until resumed or switched to another provider.'))}</div>
+          </div>`
+        : human && job.stage === 'needs-human'
         ? `<div class="card-human-reason">
             <div class="chr-head"><span>${esc(job.needs_human_reason?.label || 'Needs your call')}</span><span>Review &amp; act →</span></div>
             <div class="chr-body">${esc(job.needs_human_reason?.summary || (job.pr ? `Merge PR #${job.pr} or open to give feedback.` : 'Open card to review diff, continue to gate, open PR, or send feedback.'))}</div>
@@ -2611,6 +2655,15 @@ async function poll() {
           updateListenerBadge(Boolean(ldata.active))
         }
       } catch {}
+      if (!availableProviders.length) {
+        try {
+          const pres = await fetch(apiUrl('/api/providers'), { cache: 'no-store' })
+          if (pres.ok) {
+            const pdata = await pres.json()
+            availableProviders = Array.isArray(pdata.providers) ? pdata.providers : []
+          }
+        } catch {}
+      }
     } else {
       updateListenerBadge(null)
     }
@@ -2832,9 +2885,61 @@ function renderDetailsPane(job, details, { force = false } = {}) {
   }
   const chatState = branchChatByJob.get(job.id) || { messages: [], pending: null }
   const openDiffKeys = [...openDiffs.entries()].filter(([k, v]) => k.startsWith(`${job.id}::`) && v.open).map(([k, v]) => [k, v.loading, v.diff?.length || 0, v.error || ''])
-  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending])
+  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length])
   if (!force && renderKey === lastDetailsRenderKey) return
   lastDetailsRenderKey = renderKey
+
+  const buildProviderSelect = (selectId, currentOverride, failedProvider = null) => {
+    const provs = availableProviders.length
+      ? availableProviders
+      : [{ name: 'claude', available: null }, { name: 'codex', available: null }, { name: 'gemini', available: null }]
+    const altAvail = failedProvider
+      ? provs.find((p) => p.name !== failedProvider && p.available === true)?.name || ''
+      : ''
+    const chosen = currentOverride || altAvail || 'auto'
+    const opts = [
+      `<option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Auto (router default)</option>`,
+      ...provs.map((p) => {
+        const tag = p.available === true ? 'available' : p.available === false ? 'unavailable' : 'configured'
+        const lim = failedProvider && p.name === failedProvider ? ' · limit hit' : ''
+        return `<option value="${esc(p.name)}" ${chosen === p.name ? 'selected' : ''}>${esc(p.name)} (${tag}${lim})</option>`
+      }),
+    ]
+    return `<select class="provider-select" id="${esc(selectId)}">${opts.join('')}</select>`
+  }
+
+  const hold = details.hold || job.hold || null
+  const isTerminalStage = ['pr-ready', 'merged', 'rejected'].includes(details.stage)
+  const holdCardHtml = details.stage === 'on-hold'
+    ? `<section class="hold-action-card">
+        <div class="det-head">
+          <h4>${esc(hold?.reason === 'provider_quota' || hold?.reason === 'provider_rate_limit' ? `Paused: ${hold.provider || 'provider'} usage limit hit` : 'Task on hold')}</h4>
+          <span class="cer-badge big_or_fuzzy">ON HOLD · ${esc(hold?.resume_stage || 'build')}</span>
+        </div>
+        <p class="ha-reason">${esc(hold?.message || 'Task is paused and will not run until you resume it or switch providers.')}${hold?.retry_hint ? ` <strong>(${esc(hold.retry_hint)})</strong>` : ''}</p>
+        <div class="provider-row">
+          ${buildProviderSelect(`resume-prov-${job.id}`, details.provider_override, hold?.provider)}
+          <button type="button" class="btn primary" data-resume-job="${esc(job.id)}">Resume task</button>
+          <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
+        </div>
+        <div class="human-action-status" id="hold-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
+
+  const controlCardHtml = useApi && !isTerminalStage && details.stage !== 'on-hold'
+    ? `<section class="det-card">
+        <div class="det-head">
+          <h4>Provider &amp; Hold Controls</h4>
+          <span class="kbd-hint">Current: ${esc(details.provider_override || 'auto')}</span>
+        </div>
+        <div class="provider-row">
+          ${buildProviderSelect(`switch-prov-${job.id}`, details.provider_override)}
+          <button type="button" class="btn" data-switch-provider-job="${esc(job.id)}">Use provider</button>
+          <button type="button" class="btn" data-hold-job="${esc(job.id)}" style="margin-left:auto;color:var(--changes);border-color:color-mix(in srgb, var(--changes) 45%, var(--line))">Put on hold</button>
+        </div>
+        <div class="human-action-status" id="ctrl-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
 
   const reason = details.needs_human_reason || job.needs_human_reason || null
   const humanCardHtml = details.stage === 'needs-human'
@@ -2963,8 +3068,10 @@ function renderDetailsPane(job, details, { force = false } = {}) {
 
   host.innerHTML = `
     <div class="det-grid">
+      ${holdCardHtml}
       ${humanCardHtml}
       ${branchChatHtml}
+      ${controlCardHtml}
       <section class="det-card">
         <div class="det-head"><h4>Repository &amp; Branch</h4></div>
         ${reposHtml}
@@ -3131,6 +3238,16 @@ async function refreshDrawer() {
     renderDecisionsPane(job, currentGrill)
     await renderVisualPane(job, currentGrill)
     renderDetailsPane(job, currentDetails)
+    const termHoldEl = $('d-term-hold')
+    if (termHoldEl) {
+      if (job.stage === 'on-hold') {
+        const h = job.hold || {}
+        termHoldEl.style.display = 'flex'
+        termHoldEl.innerHTML = `<span>⏸ On hold (${esc(h.reason || 'paused')}${h.retry_hint ? ` · ${esc(h.retry_hint)}` : ''})</span><button type="button" class="btn" data-open-details-tab style="padding:2px 8px;font-size:11px">Switch provider / Resume</button>`
+      } else {
+        termHoldEl.style.display = 'none'
+      }
+    }
     await drawerTerm.poll(job.id)
   } else {
     renderDetailsPane(job, null)
@@ -3185,7 +3302,7 @@ async function openDrawer(id) {
     ? 'reports'
     : (job && (LIVE.has(job.stage) || job.live_activity?.active))
       ? 'terminal'
-      : (job && ['needs-human', 'pr-ready', 'merged', 'rejected'].includes(job.stage))
+      : (job && ['needs-human', 'on-hold', 'pr-ready', 'merged', 'rejected'].includes(job.stage))
         ? 'details'
         : (job && ['grill', 'needs-info', 'phase-check'].includes(job.stage))
           ? 'decisions'
@@ -3619,6 +3736,59 @@ document.addEventListener('click', async (e) => {
     }
     const freshJob = jobs.find((j) => j.id === jobId)
     if (freshJob && currentDetails) renderDetailsPane(freshJob, currentDetails, { force: true })
+    return
+  }
+  if (e.target.closest('[data-open-details-tab]')) {
+    setWsTab('details')
+    return
+  }
+  const resumeEl = e.target.closest('[data-resume-job]')
+  if (resumeEl && useApi) {
+    const jobId = resumeEl.dataset.resumeJob || openJobId
+    const sel = $(`resume-prov-${jobId}`)
+    const provider = sel ? sel.value : 'auto'
+    resumeEl.disabled = true
+    const st = $(`hold-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'resume', provider }])
+      if (st) { st.style.display = ''; st.textContent = `Resuming${provider !== 'auto' ? ` with ${provider}` : ''}…` }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      resumeEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Resume failed' }
+    }
+    return
+  }
+  const holdEl = e.target.closest('[data-hold-job]')
+  if (holdEl && useApi) {
+    const jobId = holdEl.dataset.holdJob || openJobId
+    holdEl.disabled = true
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'hold', reason: 'manual', text: 'Paused from dashboard until resumed.' }])
+      if (st) { st.style.display = ''; st.textContent = 'Putting task on hold…' }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      holdEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Hold failed' }
+    }
+    return
+  }
+  const switchProvEl = e.target.closest('[data-switch-provider-job]')
+  if (switchProvEl && useApi) {
+    const jobId = switchProvEl.dataset.switchProviderJob || openJobId
+    const sel = $(`switch-prov-${jobId}`)
+    const provider = sel ? sel.value : 'auto'
+    switchProvEl.disabled = true
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'switch-provider', provider }])
+      if (st) { st.style.display = ''; st.textContent = `Provider set to ${provider}` }
+      setTimeout(() => { switchProvEl.disabled = false; poll() }, 600)
+    } catch (err) {
+      switchProvEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Switch failed' }
+    }
     return
   }
   const humanActionEl = e.target.closest('[data-human-action]')

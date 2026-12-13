@@ -23,7 +23,7 @@ import {
 } from "../factory/bin/job";
 import { ensureWatcherRunning, isWatcherLive, parseRunArgv } from "../factory/bin/run";
 import { appendActivity, maybeRotateActivity, readActivityChunk } from "../factory/lib/activity.mjs";
-import { parseInvocationResult, summarizeStreamLine } from "../factory/lib/adapters.mjs";
+import { classifyError, extractRetryHint, parseInvocationResult, summarizeStreamLine } from "../factory/lib/adapters.mjs";
 import { ceremonyPromptBlock, deriveCeremonyLevel, getCeremonyPolicy, normalizeCeremonyLevel } from "../factory/lib/ceremony.mjs";
 import { DecisionSchemaError, extractPlanPhases, renderGrillDecisionsMd, validateDecisionsPayload } from "../factory/lib/decisions.mjs";
 import { drainGlobalRequests, drainJobEvents, hasPendingEvents } from "../factory/lib/events.mjs";
@@ -78,7 +78,7 @@ function startDashboard(jobsDir, extraArgs = [], extraEnv = null) {
 test("job: transitions, grill triggers, mirrored answer detection, design.md, design-visual.html, and multi-repo PR cross-links", () => {
   assert.ok(TRANSITIONS.intake.has("grill"));
   assert.ok(TRANSITIONS.intake.has("build"));
-  assert.deepEqual([...TRANSITIONS.grill].sort(), ["build", "rejected", "spec"]);
+  assert.deepEqual([...TRANSITIONS.grill].sort(), ["build", "on-hold", "rejected", "spec"]);
   assert.ok(TRANSITIONS.gate.has("pr-ready"));
   assert.ok(TRANSITIONS["needs-human"].has("merging"));
   assert.ok(WAITING.has("grill"));
@@ -908,6 +908,45 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       });
       assert.equal(afterResume.stage, "gate");
       assert.deepEqual(calls[0], ["advance", "001-glow", "gate"]);
+
+      // Usage limit detection, retry hint, preferredProvider routing, /api/providers, and hold/resume events
+      const [errCls, isProvErr] = classifyError(1, "", "error: You've hit your usage limit. Upgrade to Pro or try again at 2:15 PM.");
+      assert.equal(errCls, "provider_quota");
+      assert.equal(isProvErr, true);
+      assert.equal(extractRetryHint("You've hit your usage limit. try again at 2:15 PM."), "try again at 2:15 PM");
+
+      const cfg = JSON.parse(fs.readFileSync(path.join(REPO, "factory", "config.json"), "utf-8"));
+      const avail = {
+        providers: {
+          codex: { available: true, models: ["default"] },
+          claude: { available: true, models: ["claude-sonnet-5-5"] },
+        },
+      };
+      const plan = resolveStage(cfg, avail, "builder", { preferredProvider: "claude" });
+      assert.equal(plan.candidates[0].provider, "claude");
+
+      const provRes = await (await fetch(`${base}/api/providers`)).json();
+      assert.ok(Array.isArray(provRes.providers) && provRes.providers.length > 0);
+
+      const holdCalls = [];
+      nhJob.stage = "build";
+      nhJob.events_handled = 1;
+      fs.appendFileSync(path.join(jobDir, "events.jsonl"), JSON.stringify({ type: "send", seq: 2, actions: [{ type: "hold", reason: "manual", text: "Waiting for quota" }] }) + "\n");
+      const afterHold = await drainJobEvents(nhJob, jobDir, {
+        runRoleFn: async () => "",
+        jobCmdFn: (...a) => { holdCalls.push(a); return ""; },
+      });
+      assert.equal(afterHold.stage, "on-hold");
+      assert.equal(holdCalls[0][0], "hold");
+
+      afterHold.hold = { reason: "provider_quota", resume_stage: "build" };
+      fs.appendFileSync(path.join(jobDir, "events.jsonl"), JSON.stringify({ type: "send", seq: 3, actions: [{ type: "resume", provider: "claude" }] }) + "\n");
+      const afterUnhold = await drainJobEvents(afterHold, jobDir, {
+        runRoleFn: async () => "",
+        jobCmdFn: (...a) => { holdCalls.push(a); return ""; },
+      });
+      assert.equal(afterUnhold.stage, "build");
+      assert.equal(afterUnhold.provider_override, "claude");
     } finally {
       srv.proc.kill();
     }

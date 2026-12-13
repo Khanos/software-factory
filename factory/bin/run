@@ -363,6 +363,16 @@ async function runJob(jobId, availability, profile, unhealthy) {
       return;
     }
   }
+  } catch (err) {
+    if (err && (err.errorClass === "provider_quota" || err.errorClass === "provider_rate_limit")) {
+      const holdArgs = ["job", "hold", jobId, "--reason", err.errorClass];
+      if (err.provider) holdArgs.push("--provider", err.provider);
+      if (err.retryHint) holdArgs.push("--retry-hint", err.retryHint);
+      factory(...holdArgs, { stdin: err.message || "Provider usage/rate limit reached." });
+      console.log(`${jobId}: on-hold (${err.errorClass}${err.provider ? `, ${err.provider}` : ""}${err.retryHint ? `, ${err.retryHint}` : ""})`);
+      return;
+    }
+    throw err;
   } finally {
     releaseLock();
   }

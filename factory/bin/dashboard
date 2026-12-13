@@ -509,6 +509,8 @@ function buildJobDetails(jobDir, job) {
     stage: job.stage,
     round: job.round || 0,
     ceremony: job.ceremony || null,
+    hold: job.hold || null,
+    provider_override: job.provider_override || null,
     needs_human_reason: extractNeedsHumanReason(jobDir, job),
     reviews: job.reviews || {},
     phases: Array.isArray(job.phases) ? job.phases : [],
@@ -555,6 +557,23 @@ function startServer(opts) {
 
     if (req.method === "GET" && pathname === "/api/jobs") {
       return sendJson(res, 200, listJobs(opts.jobsDir));
+    }
+
+    if (req.method === "GET" && pathname === "/api/providers") {
+      const cfg = readJsonSafe(path.join(FACTORY_HOME, "factory", "config.json"), {});
+      const cache = readJsonSafe(path.join(opts.jobsDir, ".probe-cache.json"), null);
+      const probed = cache?.providers || {};
+      const providers = Object.entries(cfg.providers || {}).map(([name, pcfg]) => {
+        const p = probed[name] || null;
+        return {
+          name,
+          kind: pcfg?.kind || "",
+          available: p ? Boolean(p.available) : null,
+          models: Array.isArray(p?.models) ? p.models : [],
+          error: p?.error || null,
+        };
+      });
+      return sendJson(res, 200, { providers });
     }
 
     if (req.method === "GET" && pathname === "/api/listener") {
