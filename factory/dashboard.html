@@ -167,11 +167,11 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .rounds { margin-top: 10px; display: grid; gap: 5px; }
-  .round { display: flex; align-items: center; gap: 4px; }
-  .round .r { font-family: var(--mono); font-size: 10px; color: var(--faint); width: 20px; }
+  .round { display: flex; align-items: center; gap: 5px; }
+  .round .r { font-family: var(--mono); font-size: 10px; color: var(--faint); min-width: 48px; white-space: nowrap; flex-shrink: 0; }
   .chip {
     flex: 1; text-align: center; font-family: var(--mono); font-size: 10px;
-    padding: 2px 0; border-radius: 4px; border: 1px dashed var(--faint); color: var(--faint);
+    padding: 2px 4px; border-radius: 4px; border: 1px dashed var(--faint); color: var(--faint);
   }
   .chip.wait { animation: breathe 1.6s ease-in-out infinite; }
   .chip.PASS {
@@ -181,6 +181,10 @@
   .chip.CHANGES {
     border: 1px solid transparent; color: var(--changes);
     background: color-mix(in srgb, var(--changes) 16%, transparent);
+  }
+  .chip.FAIL {
+    border: 1px solid transparent; color: var(--human);
+    background: color-mix(in srgb, var(--human) 16%, transparent);
   }
   .chip.bad { border: 1px solid var(--human); color: var(--human); }
   .hint {
@@ -904,9 +908,50 @@
   }
   .file-list { display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 12px; }
   .file-row {
-    display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center;
-    padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+    display: grid; grid-template-columns: 14px 22px 1fr auto; gap: 8px; align-items: center;
+    padding: 6px 8px; border-radius: 6px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+    cursor: pointer; transition: border-color .15s, background .15s;
   }
+  .file-row:hover { border-color: var(--active); background: var(--card-hover); }
+  .file-row .f-chev { color: var(--faint); font-size: 10px; text-align: center; }
+  .file-diff-box {
+    margin: -2px 0 6px; padding: 8px 10px; border-radius: 0 0 6px 6px;
+    background: #151724; border: 1px solid #292e42; border-top: 0;
+    font-family: var(--mono); font-size: 11px; line-height: 1.48;
+    max-height: 360px; overflow: auto; color: #c0caf5;
+  }
+  .diff-line { white-space: pre; padding: 0 4px; }
+  .diff-line.add { color: #9ece6a; background: rgba(158, 206, 106, .12); }
+  .diff-line.del { color: #f7768e; background: rgba(247, 118, 142, .12); }
+  .diff-line.hunk { color: #7dcfff; background: rgba(125, 207, 255, .1); margin-top: 4px; }
+  .diff-line.meta { color: #737aa2; }
+  .card-human-reason {
+    margin: 8px 0 4px; padding: 7px 9px; border-radius: 7px;
+    background: color-mix(in srgb, var(--human) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--human) 38%, var(--line));
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .card-human-reason .chr-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--human); margin-bottom: 3px;
+  }
+  .card-human-reason .chr-body {
+    color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .human-action-card {
+    border: 1px solid var(--human); border-radius: 10px; padding: 14px 16px;
+    background: color-mix(in srgb, var(--human) 7%, var(--card));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--human) 20%, transparent);
+  }
+  .human-action-card .ha-reason { margin: 6px 0 12px; font-size: 13px; line-height: 1.5; color: var(--text); }
+  .human-action-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .human-feedback-row { display: flex; gap: 8px; align-items: flex-end; }
+  .human-feedback-row textarea {
+    flex: 1; min-height: 54px; resize: vertical; padding: 8px 10px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 12.5px; line-height: 1.4;
+  }
+  .human-action-status { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--pass); }
   .f-st { font-size: 10.5px; font-weight: 700; text-align: center; border-radius: 4px; padding: 1px 0; }
   .f-st.A { color: var(--pass); background: var(--ok-soft); }
   .f-st.M { color: var(--changes); background: var(--stage-soft); }
@@ -1174,6 +1219,9 @@ const stagedAnswers = new Map() // qid -> { kind, option?, options?, text? }
 const draftFreeText = new Map() // qid -> raw unstaged text
 const draftThreads = new Map() // qid -> unsent thread note
 const pendingAskByQ = new Map() // qid -> { question, loading, error }
+const openDiffs = new Map() // `${jobId}::${repo}::${file}` -> { open, loading, diff, error }
+const draftHumanFeedback = new Map() // jobId -> text
+let lastDetailsRenderKey = ''
 let draftVisualFeedback = ''
 
 const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
@@ -1511,11 +1559,13 @@ function verdictOf(line) {
 async function roundVerdicts(job, n) {
   const key = `${job.id}/${n}`
   if (roundCache.has(key)) return roundCache.get(key)
-  const dir = `jobs/${job.id}/round-${n}/`
-  const v = { gate: verdictOf(await fetchFirst(dir + 'checks.md')), reviews: {} }
+  const reportUrl = (file) => useApi
+    ? apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/report/round-${n}/${file}`)
+    : `jobs/${job.id}/round-${n}/${file}`
+  const v = { gate: verdictOf(await fetchFirst(reportUrl('checks.md'))), reviews: {} }
   if (v.gate === 'PASS') {
     await Promise.all(Object.keys(job.agents?.reviewers || {}).map(async (r) => {
-      v.reviews[r] = verdictOf(await fetchFirst(`${dir}review-${r}.md`))
+      v.reviews[r] = verdictOf(await fetchFirst(reportUrl(`review-${r}.md`)))
     }))
   }
   const settled = v.gate === 'FAIL' || (v.gate === 'PASS' && Object.values(v.reviews).every((x) => x === 'PASS' || x === 'CHANGES'))
@@ -1525,18 +1575,19 @@ async function roundVerdicts(job, n) {
 
 function chip(label, v, waiting, title, extra = '') {
   const cls = ['PASS', 'CHANGES', 'FAIL'].includes(v) ? v : v === 'pending' ? (waiting ? 'wait' : '') : 'bad'
-  return `<span class="chip ${extra} ${cls}" title="${esc(title)}: ${esc(v)}">${esc(label)}</span>`
+  const icon = v === 'PASS' ? '✓ ' : v === 'CHANGES' ? '△ ' : v === 'FAIL' ? '✕ ' : ''
+  return `<span class="chip ${extra} ${cls}" title="${esc(title)}: ${esc(v)}">${icon}${esc(label)}</span>`
 }
 
 function roundRow(job, n, v) {
   const current = n === job.round
   const cells = [chip('gate', v.gate, current && job.stage === 'gate', 'gate', 'gate')]
   if (v.gate === 'PASS') {
-    for (const r of Object.keys(job.agents.reviewers)) {
+    for (const r of Object.keys(job.agents?.reviewers || {})) {
       cells.push(chip(SHORT[r] || r, v.reviews[r], current && job.stage === 'review', r))
     }
   }
-  return `<div class="round"><span class="r">R${n}</span>${cells.join('')}</div>`
+  return `<div class="round"><span class="r">Round ${n}</span>${cells.join('')}</div>`
 }
 
 function elapsed(job) {
@@ -1626,7 +1677,14 @@ function card(job, rounds) {
       ${liveBox}
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${job.stage === 'phase-check' ? 'Verify phase in Deliberation to continue' : (job.pr ? `merge PR #${job.pr} to approve<br>` : '') + 'or give feedback: /factory &lt;anything&gt;'}</div>` : ''}
+      ${human && job.stage === 'needs-human'
+        ? `<div class="card-human-reason">
+            <div class="chr-head"><span>${esc(job.needs_human_reason?.label || 'Needs your call')}</span><span>Review &amp; act →</span></div>
+            <div class="chr-body">${esc(job.needs_human_reason?.summary || (job.pr ? `Merge PR #${job.pr} or open to give feedback.` : 'Open card to review diff, continue to gate, open PR, or send feedback.'))}</div>
+          </div>`
+        : human
+          ? `<div class="hint">Verify phase in Deliberation to continue</div>`
+          : ''}
     </article>`
 }
 
@@ -2688,13 +2746,62 @@ function setWsTab(tab) {
   if (tab === 'terminal' && openJobId) drawerTerm.poll(openJobId)
 }
 
-function renderDetailsPane(job, details) {
+function formatDiffHtml(diffText) {
+  if (!diffText || !diffText.trim()) return '<div class="diff-line meta">(no diff hunks)</div>'
+  return diffText.split('\n').map((line) => {
+    const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ')
+      ? 'meta'
+      : line.startsWith('@@')
+        ? 'hunk'
+        : line.startsWith('+')
+          ? 'add'
+          : line.startsWith('-')
+            ? 'del'
+            : ''
+    return `<div class="diff-line${cls ? ` ${cls}` : ''}">${esc(line)}</div>`
+  }).join('')
+}
+
+function renderDetailsPane(job, details, { force = false } = {}) {
   const host = $('d-details')
   if (!host) return
   if (!details) {
     host.innerHTML = '<p class="note">Details unavailable in static mode.</p>'
     return
   }
+  const activeEl = document.activeElement
+  if (!force && activeEl && host.contains(activeEl) && activeEl.matches('[data-human-feedback-input]')) {
+    return
+  }
+  const openDiffKeys = [...openDiffs.entries()].filter(([k, v]) => k.startsWith(`${job.id}::`) && v.open).map(([k, v]) => [k, v.loading, v.diff?.length || 0, v.error || ''])
+  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys])
+  if (!force && renderKey === lastDetailsRenderKey) return
+  lastDetailsRenderKey = renderKey
+
+  const reason = details.needs_human_reason || job.needs_human_reason || null
+  const humanCardHtml = details.stage === 'needs-human'
+    ? `<section class="human-action-card">
+        <div class="det-head">
+          <h4>${esc(reason?.label || 'Needs your call')}</h4>
+          <div style="display:flex;align-items:center;gap:8px">
+            ${reason?.report_path ? `<button type="button" class="btn" data-drawer-report="${esc(reason.report_path)}" style="padding:2px 8px;font-size:11px">View ${esc(reason.report_path)}</button>` : ''}
+            <span class="cer-badge high_stakes">ACTION REQUIRED</span>
+          </div>
+        </div>
+        <p class="ha-reason">${esc(reason?.summary || 'Review the build summary and changed files below, then choose how to proceed.')}</p>
+        <div class="human-action-btns">
+          <button type="button" class="btn primary" data-human-action="resume-gate" data-job-id="${esc(job.id)}">Continue to Gate → Review</button>
+          <button type="button" class="btn" data-human-action="approve" data-job-id="${esc(job.id)}">Open PR now</button>
+          <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
+        </div>
+        <div class="human-feedback-row">
+          <textarea data-human-feedback-input="${esc(job.id)}" placeholder="Or give feedback / instructions to rebuild (e.g. fix X, skip Y)…">${esc(draftHumanFeedback.get(job.id) || '')}</textarea>
+          <button type="button" class="btn" data-human-feedback="${esc(job.id)}">Send feedback &amp; rebuild</button>
+        </div>
+        <div class="human-action-status" id="ha-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
+
   const reposHtml = (details.repos || []).map((r) => `
     <div class="det-repo">
       <div class="det-kv">
@@ -2703,7 +2810,7 @@ function renderDetailsPane(job, details) {
         <span class="k">Directory</span>
         <span class="v"><span>${esc(r.path)}</span><button type="button" class="btn" data-copy-path="${esc(r.path)}" style="padding:2px 7px;font-size:11px">Copy path</button></span>
         <span class="k">Worktree</span>
-        <span class="v"><span>${esc(r.worktree || '—')}</span>${r.worktree_exists ? '' : '<span class="kbd-hint">(not created / cleaned)</span>'}</span>
+        <span class="v"><span>${esc(r.worktree || '—')}</span>${r.worktree_exists ? `<button type="button" class="btn" data-copy-path="${esc(r.worktree)}" style="padding:2px 7px;font-size:11px">Copy worktree</button>` : '<span class="kbd-hint">(not created / cleaned)</span>'}</span>
         <span class="k">Branch</span>
         <span class="v"><span>${esc(r.branch || '—')}</span><span class="kbd-hint">← ${esc(r.base_branch || 'main')}</span>${r.commit ? `<span class="cer-badge">${esc(r.commit)}</span>` : ''}</span>
       </div>
@@ -2733,16 +2840,27 @@ function renderDetailsPane(job, details) {
 
   const cf = details.changed_files || { total: 0, added: 0, deleted: 0, files: [] }
   const filesHtml = cf.files?.length
-    ? `<div class="file-list">${cf.files.map((f) => `
-        <div class="file-row">
+    ? `<div class="file-list">${cf.files.map((f) => {
+        const repoKey = f.repo || details.repos?.[0]?.name || ''
+        const dKey = `${job.id}::${repoKey}::${f.path}`
+        const st = openDiffs.get(dKey)
+        const isOpen = Boolean(st?.open)
+        const diffBody = isOpen
+          ? `<div class="file-diff-box">${st.loading ? '<div class="diff-line meta">Loading diff…</div>' : (st.error ? `<div class="diff-line del">${esc(st.error)}</div>` : formatDiffHtml(st.diff))}</div>`
+          : ''
+        return `
+        <div class="file-row" data-toggle-diff="${esc(f.path)}" data-diff-repo="${esc(repoKey)}" data-diff-job="${esc(job.id)}" role="button" tabindex="0">
+          <span class="f-chev">${isOpen ? '▾' : '▸'}</span>
           <span class="f-st ${esc(f.status)}">${esc(f.status)}</span>
           <span class="f-path" title="${esc(f.path)}">${f.repo ? `<span class="kbd-hint">[${esc(f.repo)}] </span>` : ''}${esc(f.path)}</span>
           <span class="f-stat"><span class="add">+${esc(f.added)}</span><span class="del">-${esc(f.deleted)}</span></span>
-        </div>`).join('')}</div>`
+        </div>${diffBody}`
+      }).join('')}</div>`
     : '<p class="q-body">No changed files detected on this branch yet.</p>'
 
   host.innerHTML = `
     <div class="det-grid">
+      ${humanCardHtml}
       <section class="det-card">
         <div class="det-head"><h4>Repository &amp; Branch</h4></div>
         ${reposHtml}
@@ -2763,7 +2881,7 @@ function renderDetailsPane(job, details) {
       </section>
       <section class="det-card">
         <div class="det-head">
-          <h4>Changed files (${esc(cf.total)} ${cf.total === 1 ? 'file' : 'files'})</h4>
+          <h4>Changed files (${esc(cf.total)} ${cf.total === 1 ? 'file' : 'files'}) <span class="kbd-hint">· click a file to view diff</span></h4>
           <span class="f-stat"><span class="add">+${esc(cf.added)}</span><span class="del">-${esc(cf.deleted)}</span></span>
         </div>
         ${filesHtml}
@@ -3000,6 +3118,11 @@ function selectCustomOption(qid, { focus = true } = {}) {
 }
 
 document.addEventListener('input', (e) => {
+  const hfEl = e.target.closest('[data-human-feedback-input]')
+  if (hfEl) {
+    draftHumanFeedback.set(hfEl.dataset.humanFeedbackInput, hfEl.value)
+    return
+  }
   const targetJobId = activeActionJobId()
   const freeEl = e.target.closest('[data-free-q]')
   if (freeEl) {
@@ -3301,9 +3424,88 @@ document.addEventListener('click', async (e) => {
   const copyPathEl = e.target.closest('[data-copy-path]')
   if (copyPathEl) {
     const p = copyPathEl.dataset.copyPath
+    const orig = copyPathEl.textContent
     try { await navigator.clipboard.writeText(p) } catch {}
     copyPathEl.textContent = 'Copied ✓'
-    setTimeout(() => { if (copyPathEl.isConnected) copyPathEl.textContent = 'Copy path' }, 1400)
+    setTimeout(() => { if (copyPathEl.isConnected) copyPathEl.textContent = orig }, 1400)
+    return
+  }
+  const diffEl = e.target.closest('[data-toggle-diff]')
+  if (diffEl && useApi) {
+    const file = diffEl.dataset.toggleDiff
+    const repo = diffEl.dataset.diffRepo || ''
+    const jobId = diffEl.dataset.diffJob || openJobId
+    const dKey = `${jobId}::${repo}::${file}`
+    const prev = openDiffs.get(dKey)
+    const job = jobs.find((j) => j.id === jobId)
+    if (prev?.open) {
+      openDiffs.set(dKey, { ...prev, open: false })
+      if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+      return
+    }
+    if (prev && prev.diff !== undefined) {
+      openDiffs.set(dKey, { ...prev, open: true })
+      if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+      return
+    }
+    openDiffs.set(dKey, { open: true, loading: true })
+    if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+    try {
+      const qs = `file=${encodeURIComponent(file)}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/diff?${qs}`), { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      openDiffs.set(dKey, { open: true, loading: false, diff: data.diff || '' })
+    } catch (err) {
+      openDiffs.set(dKey, { open: true, loading: false, error: err.message || 'Diff unavailable' })
+    }
+    const freshJob = jobs.find((j) => j.id === jobId)
+    if (freshJob && currentDetails) renderDetailsPane(freshJob, currentDetails, { force: true })
+    return
+  }
+  const humanActionEl = e.target.closest('[data-human-action]')
+  if (humanActionEl && useApi) {
+    const action = humanActionEl.dataset.humanAction
+    const jobId = humanActionEl.dataset.jobId || openJobId
+    if (!jobId) return
+    humanActionEl.disabled = true
+    const st = $(`ha-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: action }])
+      if (st) {
+        st.style.display = ''
+        st.textContent = action === 'resume-gate'
+          ? 'Queued: continuing to Gate → Review…'
+          : 'Queued: opening PR…'
+      }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      humanActionEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Action failed' }
+    }
+    return
+  }
+  const humanFbEl = e.target.closest('[data-human-feedback]')
+  if (humanFbEl && useApi) {
+    const jobId = humanFbEl.dataset.humanFeedback || openJobId
+    const input = document.querySelector(`[data-human-feedback-input="${CSS.escape(jobId)}"]`)
+    const text = (input?.value || draftHumanFeedback.get(jobId) || '').trim()
+    const st = $(`ha-status-${jobId}`)
+    if (!text) {
+      if (input) input.focus()
+      return
+    }
+    humanFbEl.disabled = true
+    try {
+      await postEvents(jobId, [{ type: 'feedback', text }])
+      draftHumanFeedback.delete(jobId)
+      if (input) input.value = ''
+      if (st) { st.style.display = ''; st.textContent = 'Feedback sent — resuming Build…' }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      humanFbEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Send failed' }
+    }
     return
   }
   const drawerReportEl = e.target.closest('[data-drawer-report]')

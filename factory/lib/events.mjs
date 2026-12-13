@@ -106,7 +106,7 @@ function isActionValidForStage(stage, actionType) {
   if (["finish", "skip"].includes(actionType)) return stage === "grill";
   if (actionType === "continue-phase") return stage === "phase-check";
   if (actionType === "feedback") return stage === "needs-human" || stage === "phase-check";
-  if (actionType === "approve") return stage === "needs-human";
+  if (actionType === "approve" || actionType === "resume-gate") return stage === "needs-human";
   if (actionType === "ceremony") return ["intake", "grill", "needs-info"].includes(stage);
   if (actionType === "reject") return ["needs-info", "grill", "phase-check", "needs-human"].includes(stage);
   if (["explore", "thread", "answer", "defer", "reopen"].includes(actionType)) {
@@ -285,6 +285,10 @@ export async function drainJobEvents(
       } else if (atype === "approve") {
         jobCmdFn("open-prs", job.id);
         stage = "pr-ready";
+        job.stage = stage;
+      } else if (atype === "resume-gate") {
+        jobCmdFn("advance", job.id, "gate");
+        stage = "gate";
         job.stage = stage;
       } else if (atype === "reject") {
         const raw = action.reason ?? action.text ?? "";

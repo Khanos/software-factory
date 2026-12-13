@@ -103,6 +103,82 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function extractMarkdownSection(filePath, headingRe) {
+  if (!fs.existsSync(filePath)) return "";
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8").replace(/\r/g, "");
+    const lines = raw.split("\n");
+    let inSection = false;
+    const out = [];
+    for (const line of lines) {
+      if (/^##\s+/.test(line)) {
+        if (inSection) break;
+        if (headingRe.test(line)) inSection = true;
+        continue;
+      }
+      if (inSection && line.trim()) out.push(line.trim());
+    }
+    return out.join(" ").trim();
+  } catch {
+    return "";
+  }
+}
+
+function extractNeedsHumanReason(jobDir, job) {
+  if (!job || job.stage !== "needs-human") return null;
+  const buildPath = path.join(jobDir, "build.md");
+  if (fs.existsSync(buildPath)) {
+    const raw = fs.readFileSync(buildPath, "utf-8").replace(/\r/g, "");
+    if (/^STATUS:\s*BLOCKED\b/m.test(raw)) {
+      const blocked = extractMarkdownSection(buildPath, /^##\s+Blocked\b/i)
+        || extractMarkdownSection(buildPath, /^##\s+Summary\b/i)
+        || "Builder reported STATUS: BLOCKED.";
+      return { kind: "blocked", label: "Builder blocked", report_path: "build.md", summary: blocked.slice(0, 600) };
+    }
+  }
+  const decisionPath = path.join(jobDir, "decision.md");
+  if (fs.existsSync(decisionPath)) {
+    const raw = fs.readFileSync(decisionPath, "utf-8").replace(/\r/g, "");
+    if (/^ESCALATE\b/m.test(raw)) {
+      const text = extractMarkdownSection(decisionPath, /^##\s+(Escalate|Issues|Summary)\b/i)
+        || "Approver escalated this job for human review.";
+      return { kind: "escalated", label: "Approver escalated", report_path: "decision.md", summary: text.slice(0, 600) };
+    }
+  }
+  const round = Number(job.round || 0);
+  if (round > 0) {
+    const checksRel = `round-${round}/checks.md`;
+    const checksPath = path.join(jobDir, checksRel);
+    if (fs.existsSync(checksPath)) {
+      const raw = fs.readFileSync(checksPath, "utf-8").replace(/\r/g, "");
+      if (/^GATE:\s*FAIL\b/m.test(raw)) {
+        const text = extractMarkdownSection(checksPath, /^##\s+Summary\b/i) || "Gate checks failed.";
+        return { kind: "gate_failed", label: `Gate failed (round ${round})`, report_path: checksRel, summary: text.slice(0, 600) };
+      }
+    }
+  }
+  return { kind: "human", label: "Needs human review", report_path: fs.existsSync(buildPath) ? "build.md" : null, summary: "Review the reports and choose how to proceed." };
+}
+
+function collectFileDiff(repoPath, baseBranch, headRef, relFile) {
+  if (!repoPath || !fs.existsSync(repoPath) || !relFile || relFile.includes("\0") || relFile.startsWith("/") || relFile.split(/[\\/]/).includes("..")) {
+    return null;
+  }
+  const baseCandidates = [`origin/${baseBranch}`, baseBranch];
+  for (const base of baseCandidates) {
+    const res = spawnSync("git", ["diff", "--no-color", `${base}...${headRef}`, "--", relFile], {
+      cwd: repoPath,
+      encoding: "utf-8",
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    if (res.status === 0) {
+      const text = res.stdout || "";
+      return text.length > 65536 ? `${text.slice(0, 65536)}\n… (diff truncated at 64 KB)` : text;
+    }
+  }
+  return null;
+}
+
 function listJobs(jobsDir) {
   if (!fs.existsSync(jobsDir)) return [];
   const jobs = [];
@@ -127,6 +203,7 @@ function listJobs(jobsDir) {
     };
     job.reports = listReports(dir);
     job.live_activity = readActivitySummary(dir);
+    job.needs_human_reason = extractNeedsHumanReason(dir, job);
     jobs.push(job);
   }
   return jobs;
@@ -409,6 +486,7 @@ function buildJobDetails(jobDir, job) {
     stage: job.stage,
     round: job.round || 0,
     ceremony: job.ceremony || null,
+    needs_human_reason: extractNeedsHumanReason(jobDir, job),
     reviews: job.reviews || {},
     phases: Array.isArray(job.phases) ? job.phases : [],
     current_phase: job.current_phase || null,
@@ -578,6 +656,27 @@ function startServer(opts) {
     if (req.method === "GET" && sub === "details") {
       const job = readJsonSafe(path.join(dir, "job.json"), {});
       return sendJson(res, 200, buildJobDetails(dir, job));
+    }
+
+    if (req.method === "GET" && sub === "diff") {
+      const file = (parsed.searchParams.get("file") || "").trim();
+      const repoName = (parsed.searchParams.get("repo") || "").trim();
+      if (!file || file.includes("\0") || path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
+        return sendJson(res, 400, { error: "invalid file path" });
+      }
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      const rawRepos = Array.isArray(job.target_repos) && job.target_repos.length
+        ? job.target_repos
+        : [{ name: job.worktree ? path.basename(job.worktree) : path.basename(FACTORY_HOME), path: FACTORY_HOME, base_branch: "main" }];
+      const target = (repoName && rawRepos.find((r) => r.name === repoName)) || rawRepos[0];
+      const wtCandidate = jobWorktreePath(dir, target.name);
+      const activeWt = fs.existsSync(wtCandidate) ? wtCandidate : (job.worktree && fs.existsSync(job.worktree) ? job.worktree : null);
+      const baseBranch = target.base_branch || "main";
+      const diff = activeWt
+        ? collectFileDiff(activeWt, baseBranch, "HEAD", file)
+        : (job.branch && target.path ? collectFileDiff(target.path, baseBranch, job.branch, file) : null);
+      if (diff === null) return sendJson(res, 404, { error: "diff unavailable" });
+      return sendJson(res, 200, { file, repo: target.name, diff });
     }
 
     if (req.method === "GET" && sub === "terminal") {

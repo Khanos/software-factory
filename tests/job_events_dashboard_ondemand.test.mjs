@@ -853,6 +853,33 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       assert.deepEqual(det.what_was_done.decision_summary, ["All criteria verified"]);
       assert.equal(det.ceremony.level, "small_feature");
       assert.equal(det.reviews.code, "PASS");
+
+      // Inline diff endpoint returns git diff for a changed file and rejects traversal
+      const diffRes = await fetch(`${base}/api/jobs/001-glow/diff?file=app.js&repo=candle-app`);
+      assert.equal(diffRes.status, 200);
+      const diffPayload = await diffRes.json();
+      assert.ok(diffPayload.diff.includes("+export const b = 3;"));
+      const badDiff = await fetch(`${base}/api/jobs/001-glow/diff?file=../secret.txt`);
+      assert.equal(badDiff.status, 400);
+
+      // needs_human_reason extraction + resume-gate event transition
+      const nhJob = JSON.parse(fs.readFileSync(path.join(jobDir, "job.json"), "utf-8"));
+      nhJob.stage = "needs-human";
+      nhJob.events_handled = 0;
+      fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(nhJob));
+      fs.writeFileSync(path.join(jobDir, "build.md"), "STATUS: BLOCKED\n\n## Blocked\nchecks.sh failed in external repo.\n");
+      const jobsList = await (await fetch(`${base}/api/jobs`)).json();
+      assert.equal(jobsList[0].needs_human_reason.kind, "blocked");
+      assert.ok(jobsList[0].needs_human_reason.summary.includes("checks.sh failed"));
+
+      const calls = [];
+      fs.writeFileSync(path.join(jobDir, "events.jsonl"), JSON.stringify({ type: "send", seq: 1, actions: [{ type: "resume-gate" }] }) + "\n");
+      const afterResume = await drainJobEvents(nhJob, jobDir, {
+        runRoleFn: async () => "",
+        jobCmdFn: (...a) => { calls.push(a); return ""; },
+      });
+      assert.equal(afterResume.stage, "gate");
+      assert.deepEqual(calls[0], ["advance", "001-glow", "gate"]);
     } finally {
       srv.proc.kill();
     }
