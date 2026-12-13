@@ -156,6 +156,29 @@ function extractNeedsHumanReason(jobDir, job) {
         return { kind: "gate_failed", label: `Gate failed (round ${round})`, report_path: checksRel, summary: text.slice(0, 600) };
       }
     }
+    const roundDir = path.join(jobDir, `round-${round}`);
+    if (fs.existsSync(roundDir)) {
+      const changeReports = [];
+      for (const name of fs.readdirSync(roundDir).sort()) {
+        if (!/^review-.*\.md$/.test(name)) continue;
+        const full = path.join(roundDir, name);
+        const raw = fs.readFileSync(full, "utf-8").replace(/\r/g, "");
+        if (/^VERDICT:\s*CHANGES\b/m.test(raw)) {
+          const rName = name.replace(/^review-|\.md$/g, "");
+          const bullets = extractSummaryBullets(full);
+          changeReports.push({ name: rName, rel: `round-${round}/${name}`, bullet: bullets[0] || "Requested changes." });
+        }
+      }
+      if (changeReports.length) {
+        const summary = changeReports.map((c) => `${c.name}: ${c.bullet}`).join(" · ");
+        return {
+          kind: "review_changes",
+          label: `Reviewers requested changes (round ${round}/${job.round_limit || round})`,
+          report_path: changeReports[0].rel,
+          summary: summary.slice(0, 600),
+        };
+      }
+    }
   }
   return { kind: "human", label: "Needs human review", report_path: fs.existsSync(buildPath) ? "build.md" : null, summary: "Review the reports and choose how to proceed." };
 }
@@ -656,6 +679,60 @@ function startServer(opts) {
     if (req.method === "GET" && sub === "details") {
       const job = readJsonSafe(path.join(dir, "job.json"), {});
       return sendJson(res, 200, buildJobDetails(dir, job));
+    }
+
+    if (req.method === "GET" && sub === "chat") {
+      const chat = readJsonSafe(path.join(dir, "review-chat.json"), { messages: [] });
+      return sendJson(res, 200, { messages: Array.isArray(chat.messages) ? chat.messages : [] });
+    }
+
+    if (req.method === "POST" && sub === "chat") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      const question = typeof (body?.question ?? body?.text) === "string" ? String(body.question ?? body.text).trim() : "";
+      if (!question) return sendJson(res, 400, { error: "question is required" });
+      const chatPath = path.join(dir, "review-chat.json");
+      const chat = readJsonSafe(chatPath, { messages: [] });
+      chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
+      const now = new Date().toISOString();
+      const lastMsg = chat.messages[chat.messages.length - 1];
+      if (!(lastMsg && lastMsg.who === "user" && lastMsg.text === question)) {
+        chat.messages.push({ who: "user", text: question, at: now });
+        fs.writeFileSync(chatPath, JSON.stringify(chat, null, 2) + "\n", "utf-8");
+      }
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      const cardContext = {
+        id: "branch-review",
+        title: `Read-only branch investigation (${job.title || jobId})`,
+        body: "You are answering a read-only question about the current job's worktree, build.md, git diff, and latest review reports. Do NOT edit files or run full test suites. Inspect the code and answer directly with exact file paths/lines.",
+        options: [],
+      };
+      const history = chat.messages.slice(-10);
+      const timeoutMs = Number(process.env.FACTORY_ASK_TIMEOUT_MS || 120000);
+      try {
+        const reply = await runExploreThreadAsync({
+          factoryHome: FACTORY_HOME,
+          jobsDir: opts.jobsDir,
+          jobDir: dir,
+          cardId: "branch-review",
+          question,
+          cardContext,
+          history,
+          timeoutMs,
+        });
+        const fresh = readJsonSafe(chatPath, { messages: [] });
+        fresh.messages = Array.isArray(fresh.messages) ? fresh.messages : [];
+        fresh.messages.push({ who: "agent", text: reply, at: new Date().toISOString() });
+        fs.writeFileSync(chatPath, JSON.stringify(fresh, null, 2) + "\n", "utf-8");
+        return sendJson(res, 200, { ok: true, question, reply, messages: fresh.messages });
+      } catch (err) {
+        const status = err?.code === "TIMEOUT" ? 504 : 502;
+        return sendJson(res, status, { ok: false, error: err.message || "explore failed", question });
+      }
     }
 
     if (req.method === "GET" && sub === "diff") {

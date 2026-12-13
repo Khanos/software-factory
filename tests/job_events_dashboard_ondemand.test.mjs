@@ -872,6 +872,34 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       assert.equal(jobsList[0].needs_human_reason.kind, "blocked");
       assert.ok(jobsList[0].needs_human_reason.summary.includes("checks.sh failed"));
 
+      // Reviewer CHANGES reason when build.md is READY
+      fs.writeFileSync(path.join(jobDir, "build.md"), "STATUS: READY\n\n# Build\n\n## Summary\n- Done\n");
+      fs.writeFileSync(path.join(jobDir, "round-1", "review-ui.md"), "VERDICT: CHANGES\n\n## Summary\n- Mobile spacing needs adjustment\n");
+      const jobsListRev = await (await fetch(`${base}/api/jobs`)).json();
+      assert.equal(jobsListRev[0].needs_human_reason.kind, "review_changes");
+      assert.ok(jobsListRev[0].needs_human_reason.summary.includes("Mobile spacing needs adjustment"));
+
+      // Read-only branch chat GET/POST
+      const chatEmpty = await (await fetch(`${base}/api/jobs/001-glow/chat`)).json();
+      assert.deepEqual(chatEmpty.messages, []);
+
+      const srvChat = await startDashboard(jobsDir, [], { FACTORY_ASK_MOCK_REPLY: "Checked glow.js:1 — radius is 12." });
+      try {
+        const cBase = srvChat.ready.url.replace(/\/$/, "");
+        const postRes = await fetch(`${cBase}/api/jobs/001-glow/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: "What radius is used?" }),
+        });
+        assert.equal(postRes.status, 200);
+        const postData = await postRes.json();
+        assert.equal(postData.ok, true);
+        assert.equal(postData.reply, "Checked glow.js:1 — radius is 12.");
+        assert.equal(postData.messages.length, 2);
+      } finally {
+        srvChat.proc.kill();
+      }
+
       const calls = [];
       fs.writeFileSync(path.join(jobDir, "events.jsonl"), JSON.stringify({ type: "send", seq: 1, actions: [{ type: "resume-gate" }] }) + "\n");
       const afterResume = await drainJobEvents(nhJob, jobDir, {
