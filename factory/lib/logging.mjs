@@ -25,6 +25,9 @@ export function estimateCostUsd(config, model, usage) {
 
 export function appendRoutingEvent(jobDir, event) {
   const record = { at: utcNowIso(), ...event };
+  if (typeof record.error_detail === "string" && record.error_detail.length > 1000) {
+    record.error_detail = record.error_detail.slice(0, 1000) + "… (truncated)";
+  }
   const filePath = path.join(jobDir, "routing.jsonl");
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.appendFileSync(filePath, JSON.stringify(record) + "\n", "utf-8");

@@ -34,6 +34,26 @@ test("adapters: buildInvocation handles all providers and omits --model for defa
     const gemini = buildInvocation(CONFIG.providers.gemini, { provider: "gemini", model: "gemini-2.5-pro", effort: "high", tier: "frontier" }, { access: "workspace-write", worktree: tmp, scratchDir: tmp });
     assert.ok(gemini.argv.includes("yolo"));
     assert.equal(gemini.effort_applied, "unsupported");
+
+    const agy = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-medium", effort: "medium", tier: "standard" }, { access: "workspace-write", worktree: tmp, scratchDir: tmp });
+    assert.equal(agy.prompt_flag, "-p");
+    assert.ok(agy.argv.includes("--mode") && agy.argv.includes("auto"));
+    assert.ok(agy.argv.includes("--model") && agy.argv.includes("gemini-4-neon-medium"));
+    assert.ok(!agy.argv.includes("--effort"), "suffixed agy model must not pass redundant/conflicting --effort");
+    assert.equal(agy.effort_applied, "medium");
+
+    // Conflicting effort override adapts model suffix when target variant exists in config
+    const agyAdapted = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-high", effort: "low", tier: "frontier" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.equal(agyAdapted.target.model, "gemini-4-neon-low");
+    assert.ok(agyAdapted.argv.includes("gemini-4-neon-low"));
+    assert.ok(!agyAdapted.argv.includes("--effort"));
+    assert.equal(agyAdapted.effort_applied, "low");
+
+    // When adapted variant doesn't exist, keeps model and strips conflicting --effort
+    const agyStripped = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "claude-sonnet-5-5-medium", effort: "low", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    assert.equal(agyStripped.target.model, "claude-sonnet-5-5-medium");
+    assert.ok(!agyStripped.argv.includes("--effort"));
+    assert.equal(agyStripped.effort_applied, "medium");
   });
 });
 
@@ -50,6 +70,14 @@ test("adapters: parseInvocationResult parses Claude and Codex outputs and usage"
     assert.equal(xParsed.ok, true);
     assert.equal(xParsed.usage.input_tokens, 160);
     assert.equal(xParsed.usage.cache_read_tokens, 40);
+
+    const agyInv = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-medium", effort: "medium", tier: "standard" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
+    const agyOut = JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "# AGY\n\n## Summary\n- ok", usage: { input_tokens: 500, output_tokens: 75, cache_read_tokens: 100 } } }) + "\n";
+    const aParsed = parseInvocationResult(agyInv, 0, agyOut, "");
+    assert.equal(aParsed.ok, true);
+    assert.equal(aParsed.report, "# AGY\n\n## Summary\n- ok");
+    assert.equal(aParsed.usage.input_tokens, 500);
+    assert.equal(aParsed.usage.output_tokens, 75);
   });
 });
 

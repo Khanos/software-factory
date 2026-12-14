@@ -93,6 +93,7 @@
 
   /* Cards */
   .card {
+    position: relative; overflow: hidden;
     display: block; width: 100%; text-align: left; cursor: pointer; color: inherit;
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
     padding: 12px 12px 10px; margin-bottom: 10px;
@@ -100,7 +101,28 @@
   }
   .card:hover { background: var(--card-hover); transform: translateY(-1px); }
   .card:focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
-  .card.live { border-color: color-mix(in srgb, var(--active) 35%, var(--line)); }
+  .card.live {
+    border-color: color-mix(in srgb, var(--pass) 42%, var(--line));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--pass) 14%, transparent),
+                0 6px 20px -12px color-mix(in srgb, var(--pass) 45%, transparent);
+  }
+  .card.live::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: linear-gradient(90deg, transparent 0%, var(--pass) 45%, var(--active) 55%, transparent 100%);
+    background-size: 200% 100%;
+    animation: cardSweep 1.8s ease-in-out infinite;
+  }
+  @keyframes cardSweep {
+    0% { background-position: 100% 0; opacity: .55; }
+    50% { opacity: 1; }
+    100% { background-position: -100% 0; opacity: .55; }
+  }
+  @keyframes spinArc { to { transform: rotate(360deg); } }
+  @keyframes pulseRing {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pass) 65%, transparent); }
+    70% { box-shadow: 0 0 0 6px transparent; }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
   .card.human {
     border-color: var(--human);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--human) 40%, transparent),
@@ -113,8 +135,7 @@
   .num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
   .card-top .num { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pulse {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--active);
-    animation: pulse 1.6s ease-in-out infinite;
+    width: 7px; height: 7px; border-radius: 50%; background: var(--pass); flex-shrink: 0;
   }
   .flag {
     margin-left: auto; font-size: 10px; font-weight: 600; letter-spacing: .06em;
@@ -144,12 +165,18 @@
     font-family: var(--mono); font-size: 11px; color: var(--faint);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .rounds { margin-top: 10px; display: grid; gap: 5px; }
-  .round { display: flex; align-items: center; gap: 4px; }
-  .round .r { font-family: var(--mono); font-size: 10px; color: var(--faint); width: 20px; }
+  .rounds { margin-top: 10px; display: grid; gap: 6px; }
+  .round { display: flex; align-items: flex-start; gap: 6px; }
+  .round .r {
+    font-family: var(--mono); font-size: 10px; color: var(--faint);
+    min-width: 46px; line-height: 20px; white-space: nowrap; flex-shrink: 0;
+  }
+  .round-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
   .chip {
-    flex: 1; text-align: center; font-family: var(--mono); font-size: 10px;
-    padding: 2px 0; border-radius: 4px; border: 1px dashed var(--faint); color: var(--faint);
+    display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+    font-family: var(--mono); font-size: 10px; line-height: 1;
+    height: 20px; padding: 0 7px; border-radius: 4px; white-space: nowrap;
+    border: 1px dashed var(--faint); color: var(--faint);
   }
   .chip.wait { animation: breathe 1.6s ease-in-out infinite; }
   .chip.PASS {
@@ -159,6 +186,10 @@
   .chip.CHANGES {
     border: 1px solid transparent; color: var(--changes);
     background: color-mix(in srgb, var(--changes) 16%, transparent);
+  }
+  .chip.FAIL {
+    border: 1px solid transparent; color: var(--human);
+    background: color-mix(in srgb, var(--human) 16%, transparent);
   }
   .chip.bad { border: 1px solid var(--human); color: var(--human); }
   .hint {
@@ -658,38 +689,170 @@
   .side-badge.dot { width: 6px; height: 6px; padding: 0; background: var(--pass); }
   .side-badge.live-dot { width: 7px; height: 7px; padding: 0; background: var(--pass); animation: termPulse 1.2s ease-in-out infinite; }
   @keyframes termPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.8); } }
-  #delib-side-terminal { display: flex; flex-direction: column; padding: 0; overflow: hidden; position: relative; }
+  #delib-side-terminal, .d-terminal-pane {
+    --t-bg: #151724; --t-bar: #1a1d2e; --t-meta: #181b2a; --t-line: #292e42;
+    --t-fg: #c0caf5; --t-dim: #737aa2; --t-green: #9ece6a; --t-cyan: #7dcfff;
+    --t-purple: #bb9af7; --t-amber: #e0af68; --t-red: #f7768e; --t-blue: #7aa2f7;
+    display: flex; flex-direction: column; padding: 0 !important; overflow: hidden !important; position: relative; height: 100%;
+    background: var(--t-bg); color: var(--t-fg);
+  }
+  .term-surface[data-term-theme="mocha"] {
+    --t-bg: #181825; --t-bar: #1e1e2e; --t-meta: #1b1b29; --t-line: #313244;
+    --t-fg: #cdd6f4; --t-dim: #7f849c; --t-green: #a6e3a1; --t-cyan: #89dceb;
+    --t-purple: #cba6f7; --t-amber: #f9e2af; --t-red: #f38ba8; --t-blue: #89b4fa;
+  }
+  .term-surface[data-term-theme="gruvbox"] {
+    --t-bg: #1d2021; --t-bar: #282828; --t-meta: #232524; --t-line: #3c3836;
+    --t-fg: #ebdbb2; --t-dim: #928374; --t-green: #b8bb26; --t-cyan: #8ec07c;
+    --t-purple: #d3869b; --t-amber: #fabd2f; --t-red: #fb4934; --t-blue: #83a598;
+  }
+  .term-surface[data-term-theme="dracula"] {
+    --t-bg: #191a24; --t-bar: #21222c; --t-meta: #1d1e28; --t-line: #343746;
+    --t-fg: #f8f8f2; --t-dim: #6272a4; --t-green: #50fa7b; --t-cyan: #8be9fd;
+    --t-purple: #bd93f9; --t-amber: #ffb86c; --t-red: #ff5555; --t-blue: #8be9fd;
+  }
+  .term-surface[data-term-theme="nord"] {
+    --t-bg: #242933; --t-bar: #2e3440; --t-meta: #292e39; --t-line: #3b4252;
+    --t-fg: #eceff4; --t-dim: #8892a8; --t-green: #a3be8c; --t-cyan: #88c0d0;
+    --t-purple: #b48ead; --t-amber: #ebcb8b; --t-red: #bf616a; --t-blue: #81a1c1;
+  }
   .term-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-    padding: 9px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex-shrink: 0;
+    padding: 9px 14px; border-bottom: 1px solid var(--t-line); background: var(--t-bar); flex-shrink: 0;
   }
-  .term-status { font-family: var(--mono); font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
-  .term-status.live { color: var(--pass); }
-  .term-actions { display: flex; align-items: center; gap: 6px; }
-  .term-actions .btn { padding: 3px 8px; font-size: 11px; }
+  .term-bar-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+  .term-dots { display: inline-flex; align-items: center; gap: 5px; }
+  .term-dots i { width: 8px; height: 8px; border-radius: 50%; display: block; opacity: .85; }
+  .term-dots i:nth-child(1) { background: var(--t-red); }
+  .term-dots i:nth-child(2) { background: var(--t-amber); }
+  .term-dots i:nth-child(3) { background: var(--t-green); }
+  .term-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+    padding: 7px 14px; border-bottom: 1px solid var(--t-line);
+    background: var(--t-meta);
+    font-family: var(--mono); font-size: 11px; color: var(--t-dim); flex-shrink: 0;
+  }
+  .term-meta-item {
+    display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%;
+    padding: 2px 8px; border-radius: 5px; border: 1px solid var(--t-line);
+    background: color-mix(in srgb, var(--t-bar) 75%, transparent);
+  }
+  .term-meta-k { color: var(--t-dim); text-transform: uppercase; font-size: 9px; letter-spacing: .05em; flex-shrink: 0; }
+  .term-meta-v { color: var(--t-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .term-meta-item.prov { border-color: color-mix(in srgb, var(--t-purple) 40%, var(--t-line)); background: color-mix(in srgb, var(--t-purple) 10%, transparent); }
+  .term-meta-item.prov .term-meta-v { color: var(--t-purple); }
+  .term-meta-item.model { border-color: color-mix(in srgb, var(--t-cyan) 40%, var(--t-line)); background: color-mix(in srgb, var(--t-cyan) 10%, transparent); }
+  .term-meta-item.model .term-meta-v { color: var(--t-cyan); }
+  .term-meta-item.effort { border-color: color-mix(in srgb, var(--t-amber) 40%, var(--t-line)); background: color-mix(in srgb, var(--t-amber) 10%, transparent); }
+  .term-meta-item.effort .term-meta-v { color: var(--t-amber); }
+  .term-meta-item.dir { flex: 1 1 220px; border-color: color-mix(in srgb, var(--t-blue) 35%, var(--t-line)); background: color-mix(in srgb, var(--t-blue) 8%, transparent); }
+  .term-meta-item.dir .term-meta-v { color: var(--t-blue); }
+  .card-live {
+    margin: 8px 0 6px; padding: 6px 9px; border-radius: 7px;
+    background: color-mix(in srgb, var(--bg) 78%, #000);
+    border: 1px solid color-mix(in srgb, var(--pass) 24%, var(--line));
+    font-family: var(--mono); font-size: 10.5px; line-height: 1.4;
+  }
+  .card-live-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    color: var(--pass); font-size: 10px;
+  }
+  .card-live-head + .card-live-cmd { margin-top: 4px; }
+  .card-live-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }
+  .card-live-sub { color: var(--muted); font-weight: 400; }
+  .live-spinner {
+    width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
+    border: 1.8px solid color-mix(in srgb, var(--pass) 25%, transparent);
+    border-top-color: var(--pass);
+    animation: spinArc .85s linear infinite; display: inline-block;
+  }
+  .card-live-head .hint-open { color: var(--faint); font-size: 9.5px; flex-shrink: 0; }
+  .card-live-cmd {
+    color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .term-status { font-family: var(--mono); font-size: 11px; color: var(--t-dim); display: inline-flex; align-items: center; gap: 7px; }
+  .term-status.live { color: var(--t-green); font-weight: 600; }
+  .term-status.live::before {
+    content: ""; width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
+    border: 1.8px solid color-mix(in srgb, var(--t-green) 28%, transparent);
+    border-top-color: var(--t-green); animation: spinArc .75s linear infinite;
+  }
+  .term-progress {
+    height: 2px; width: 100%; flex-shrink: 0; overflow: hidden;
+    background: var(--t-line); display: none; position: relative;
+  }
+  .term-surface.is-live .term-progress { display: block; }
+  .term-progress::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent 0%, var(--t-green) 45%, var(--t-cyan) 60%, transparent 100%);
+    background-size: 200% 100%; animation: cardSweep 1.6s ease-in-out infinite;
+  }
+  .term-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .term-actions .btn {
+    padding: 3px 8px; font-size: 11px;
+    background: color-mix(in srgb, var(--t-bg) 60%, var(--t-bar));
+    border-color: var(--t-line); color: var(--t-fg);
+  }
+  .term-actions .btn:hover { border-color: var(--t-blue); color: var(--t-cyan); }
+  .term-actions .btn.primary { background: color-mix(in srgb, var(--t-red) 20%, var(--t-bar)); border-color: var(--t-red); color: var(--t-red); }
+  .term-actions .btn.active-opt { background: color-mix(in srgb, var(--t-cyan) 18%, var(--t-bar)); border-color: var(--t-cyan); color: var(--t-cyan); }
+  .term-actions .btn.stop-btn { background: color-mix(in srgb, var(--t-red) 18%, var(--t-bar)); border-color: var(--t-red); color: var(--t-red); font-weight: 600; }
+  .term-actions .btn.stop-btn:hover { background: var(--t-red); color: var(--t-bg); }
+  .term-theme-select {
+    font-family: var(--mono); font-size: 10.5px; padding: 3px 7px; border-radius: 6px;
+    background: var(--t-bg); color: var(--t-cyan); border: 1px solid var(--t-line); cursor: pointer;
+  }
+  .term-theme-select:hover { border-color: var(--t-cyan); }
   .term-out {
-    flex: 1; overflow-y: auto; padding: 12px 14px 28px; min-height: 0;
-    background: color-mix(in srgb, var(--bg) 92%, #000); font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+    flex: 1; overflow-y: auto; padding: 12px 14px 32px; min-height: 0;
+    background: var(--t-bg); color: var(--t-fg); font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
   }
-  .term-empty { color: var(--faint); padding: 24px 8px; text-align: center; font-family: var(--sans); font-size: 13px; }
+  .term-empty { color: var(--t-dim); padding: 28px 8px; text-align: center; font-family: var(--sans); font-size: 13px; }
   .term-head {
-    margin: 10px 0 4px; padding: 4px 8px; border-radius: 5px;
-    background: var(--panel); border: 1px solid var(--line);
-    color: var(--text); font-size: 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 12px 0 6px; padding: 6px 10px; border-radius: 6px;
+    background: var(--t-bar); border: 1px solid var(--t-line); border-left: 3px solid var(--t-purple);
+    color: var(--t-fg); font-size: 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   }
   .term-head:first-child { margin-top: 0; }
-  .term-head .role { color: var(--accent); font-weight: 600; }
-  .term-head .meta { color: var(--faint); }
-  .term-line { white-space: pre-wrap; word-break: break-word; padding: 1px 4px; color: var(--text); }
-  .term-line.stderr { color: var(--human); }
-  .term-line.cmd { color: var(--accent); }
-  .term-line.think { color: var(--muted); font-style: italic; }
-  .term-end { margin: 4px 0 10px; font-size: 10.5px; color: var(--muted); padding: 2px 6px; }
-  .term-end.ok { color: var(--pass); }
-  .term-end.fail { color: var(--human); }
+  .term-head .role { color: var(--t-purple); font-weight: 700; }
+  .term-head .prov { color: var(--t-cyan); }
+  .term-head .eff { color: var(--t-amber); }
+  .term-head .dir { color: var(--t-blue); opacity: .9; }
+  .term-head .meta { color: var(--t-dim); font-size: 10.5px; }
+  .term-line {
+    white-space: pre-wrap; word-break: break-word; padding: 2px 6px; border-radius: 4px;
+    color: var(--t-fg); border-left: 2px solid transparent;
+  }
+  .term-line:hover { background: color-mix(in srgb, var(--t-bar) 55%, transparent); }
+  .term-line.stderr {
+    color: var(--t-red); border-left-color: var(--t-red);
+    background: color-mix(in srgb, var(--t-red) 8%, transparent);
+  }
+  .term-line.cmd {
+    color: var(--t-cyan); border-left-color: color-mix(in srgb, var(--t-green) 65%, transparent);
+    background: color-mix(in srgb, var(--t-bar) 45%, transparent); margin: 2px 0;
+  }
+  .term-line.cmd .t-prompt { color: var(--t-green); font-weight: 700; margin-right: 4px; }
+  .term-line.tool { color: var(--t-blue); border-left-color: color-mix(in srgb, var(--t-purple) 55%, transparent); }
+  .term-line.tool .t-tag { color: var(--t-purple); font-weight: 600; }
+  .term-line.ok { color: var(--t-green); border-left-color: var(--t-green); background: color-mix(in srgb, var(--t-green) 7%, transparent); }
+  .term-line.think { color: color-mix(in srgb, var(--t-purple) 65%, var(--t-dim)); font-style: italic; }
+  .t-exit {
+    display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px;
+    font-size: 10px; font-weight: 600; vertical-align: middle;
+  }
+  .t-exit.ok { color: var(--t-green); background: color-mix(in srgb, var(--t-green) 16%, transparent); border: 1px solid color-mix(in srgb, var(--t-green) 35%, transparent); }
+  .t-exit.fail { color: var(--t-red); background: color-mix(in srgb, var(--t-red) 16%, transparent); border: 1px solid color-mix(in srgb, var(--t-red) 35%, transparent); }
+  .term-end {
+    margin: 6px 0 12px; font-size: 11px; color: var(--t-dim); padding: 4px 8px; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .term-end.ok { color: var(--t-green); background: color-mix(in srgb, var(--t-green) 10%, transparent); border: 1px solid color-mix(in srgb, var(--t-green) 28%, transparent); }
+  .term-end.fail { color: var(--t-red); background: color-mix(in srgb, var(--t-red) 10%, transparent); border: 1px solid color-mix(in srgb, var(--t-red) 28%, transparent); }
   .term-jump {
     position: absolute; right: 16px; bottom: 14px; z-index: 5;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, .4); border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .5); border-radius: 999px;
+    background: var(--t-blue) !important; border-color: var(--t-blue) !important; color: var(--t-bg) !important; font-weight: 600;
   }
   .cer-badge {
     display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 10px;
@@ -753,8 +916,116 @@
   }
   .file-list { display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 12px; }
   .file-row {
-    display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center;
-    padding: 5px 8px; border-radius: 6px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+    display: grid; grid-template-columns: 14px 22px 1fr auto; gap: 8px; align-items: center;
+    padding: 6px 8px; border-radius: 6px; background: var(--bg); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+    cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .file-row:hover { border-color: var(--active); background: var(--card-hover); }
+  .file-row .f-chev { color: var(--faint); font-size: 10px; text-align: center; }
+  .file-diff-box {
+    margin: -2px 0 6px; padding: 8px 10px; border-radius: 0 0 6px 6px;
+    background: #151724; border: 1px solid #292e42; border-top: 0;
+    font-family: var(--mono); font-size: 11px; line-height: 1.48;
+    max-height: 360px; overflow: auto; color: #c0caf5;
+  }
+  .diff-line { white-space: pre; padding: 0 4px; }
+  .diff-line.add { color: #9ece6a; background: rgba(158, 206, 106, .12); }
+  .diff-line.del { color: #f7768e; background: rgba(247, 118, 142, .12); }
+  .diff-line.hunk { color: #7dcfff; background: rgba(125, 207, 255, .1); margin-top: 4px; }
+  .diff-line.meta { color: #737aa2; }
+  .card-human-reason {
+    margin: 8px 0 4px; padding: 7px 9px; border-radius: 7px;
+    background: color-mix(in srgb, var(--human) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--human) 38%, var(--line));
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .card-human-reason .chr-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--human); margin-bottom: 3px;
+  }
+  .card-human-reason .chr-body {
+    color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .card.hold {
+    border-color: color-mix(in srgb, var(--changes) 55%, var(--line));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--changes) 25%, transparent);
+  }
+  .card-hold-box {
+    margin: 8px 0 4px; padding: 7px 9px; border-radius: 7px;
+    background: color-mix(in srgb, var(--changes) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--changes) 40%, var(--line));
+    font-size: 11.5px; line-height: 1.4;
+  }
+  .card-hold-box .ch-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--changes); margin-bottom: 3px;
+  }
+  .card-hold-box .ch-body { color: var(--text); font-size: 11px; }
+  .hold-action-card {
+    border: 1px solid var(--changes); border-radius: 10px; padding: 14px 16px;
+    background: color-mix(in srgb, var(--changes) 8%, var(--card));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--changes) 22%, transparent);
+  }
+  .hold-action-card .ha-reason { margin: 6px 0 12px; font-size: 12.5px; line-height: 1.5; color: var(--text); word-break: break-word; }
+  .provider-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  .provider-select {
+    font-family: var(--mono); font-size: 11.5px; padding: 5px 9px; border-radius: 7px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); min-width: 155px;
+  }
+  .provider-select.compact { min-width: 120px; }
+  .provider-select:disabled { opacity: .5; cursor: not-allowed; }
+  .provider-warn {
+    margin: 8px 0 10px; padding: 8px 10px; border-radius: 7px;
+    background: color-mix(in srgb, var(--human) 10%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--human) 42%, var(--line));
+    font-size: 11.5px; line-height: 1.45; color: var(--human);
+  }
+  .term-hold-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 14px; background: color-mix(in srgb, var(--t-amber) 14%, var(--t-bar));
+    border-bottom: 1px solid color-mix(in srgb, var(--t-amber) 40%, var(--t-line));
+    font-family: var(--mono); font-size: 11.5px; color: var(--t-amber); flex-shrink: 0;
+  }
+  .human-action-card {
+    border: 1px solid var(--human); border-radius: 10px; padding: 14px 16px;
+    background: color-mix(in srgb, var(--human) 7%, var(--card));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--human) 20%, transparent);
+  }
+  .human-action-card .ha-reason { margin: 6px 0 12px; font-size: 13px; line-height: 1.5; color: var(--text); }
+  .human-action-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .human-feedback-row { display: flex; gap: 8px; align-items: flex-end; }
+  .human-feedback-row textarea {
+    flex: 1; min-height: 54px; resize: vertical; padding: 8px 10px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 12.5px; line-height: 1.4;
+  }
+  .human-action-status { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--pass); }
+  .branch-chat-log {
+    display: flex; flex-direction: column; gap: 10px;
+    max-height: 300px; overflow-y: auto; padding: 10px 12px; margin-bottom: 10px;
+    border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+  }
+  .branch-chat-empty { color: var(--faint); font-size: 12px; line-height: 1.5; }
+  .branch-chat-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .branch-chat-chips .btn { padding: 3px 9px; font-size: 11px; }
+  .branch-chat-row { display: flex; flex-direction: column; gap: 3px; }
+  .branch-chat-row.user { align-items: flex-end; }
+  .branch-chat-row.agent { align-items: flex-start; }
+  .branch-chat-meta { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+  .branch-chat-bubble {
+    max-width: 92%; padding: 8px 11px; border-radius: 9px; font-size: 12.5px; line-height: 1.5;
+    background: var(--card); border: 1px solid var(--line); color: var(--text); white-space: pre-wrap; word-break: break-word;
+  }
+  .branch-chat-row.user .branch-chat-bubble {
+    background: color-mix(in srgb, var(--active) 14%, var(--card));
+    border-color: color-mix(in srgb, var(--active) 35%, var(--line));
+  }
+  .branch-chat-foot { margin-top: 6px; display: flex; justify-content: flex-end; }
+  .branch-chat-composer { display: flex; gap: 8px; align-items: flex-end; }
+  .branch-chat-composer textarea {
+    flex: 1; min-height: 44px; max-height: 140px; resize: vertical; padding: 8px 10px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 12.5px; line-height: 1.4;
   }
   .f-st { font-size: 10.5px; font-weight: 700; text-align: center; border-radius: 4px; padding: 1px 0; }
   .f-st.A { color: var(--pass); background: var(--ok-soft); }
@@ -868,15 +1139,29 @@
     <div class="side-content" id="delib-side-discussion"></div>
     <div class="side-content" id="delib-side-visual" style="display:none"></div>
     <div class="side-content" id="delib-side-docs" style="display:none"></div>
-    <div class="side-content" id="delib-side-terminal" style="display:none">
+    <div class="side-content term-surface" id="delib-side-terminal" data-term-theme="tokyo-night" style="display:none">
       <div class="term-bar">
-        <span class="term-status" id="term-status">Idle</span>
+        <span class="term-bar-left">
+          <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-status" id="term-status">Idle</span>
+        </span>
         <div class="term-actions">
+          <select class="term-theme-select" data-term-theme-select aria-label="Terminal color theme" title="Terminal color theme">
+            <option value="tokyo-night">Tokyo Night</option>
+            <option value="mocha">Catppuccin Mocha</option>
+            <option value="gruvbox">Gruvbox</option>
+            <option value="dracula">Dracula</option>
+            <option value="nord">Nord</option>
+          </select>
+          <button type="button" class="btn stop-btn" id="btn-term-stop" style="display:none" title="Stop running AI process and pause task">■ Stop</button>
+          <button type="button" class="btn" id="btn-term-verbose" title="Show/hide raw shell commands and tool calls">Verbose</button>
           <button type="button" class="btn" id="btn-term-errors" title="Toggle errors only">Errors</button>
           <button type="button" class="btn" id="btn-term-copy">Copy</button>
           <button type="button" class="btn" id="btn-term-clear">Clear</button>
         </div>
       </div>
+      <div class="term-progress" aria-hidden="true"></div>
+      <div class="term-meta" id="term-meta" style="display:none"></div>
       <div class="term-out" id="term-out"><div class="term-empty">No live terminal output for this job yet.</div></div>
       <button type="button" class="btn primary term-jump" id="btn-term-jump" style="display:none">↓ Jump to live</button>
     </div>
@@ -901,6 +1186,7 @@
       <h3 id="d-title"></h3>
       <div class="links" id="d-links"></div>
       <div class="ws-tabs" id="ws-tabs">
+        <button class="ws-tab" data-ws-tab="terminal">Terminal <span class="side-badge live-dot" id="badge-d-terminal" style="display:none"></span></button>
         <button class="ws-tab" data-ws-tab="decisions">Decisions</button>
         <button class="ws-tab" data-ws-tab="visual">Visual</button>
         <button class="ws-tab on" data-ws-tab="reports">Reports</button>
@@ -911,6 +1197,33 @@
     <div class="d-body" id="d-body">
       <nav class="files" id="d-files"></nav>
       <article class="doc" id="d-reports-wrap"><div class="md" id="d-doc"></div></article>
+      <section class="ws-pane d-terminal-pane term-surface" id="d-terminal" data-term-theme="tokyo-night" style="display:none">
+        <div class="term-bar">
+          <span class="term-bar-left">
+            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-status" id="d-term-status">Idle</span>
+          </span>
+          <div class="term-actions">
+            <select class="term-theme-select" data-term-theme-select aria-label="Terminal color theme" title="Terminal color theme">
+              <option value="tokyo-night">Tokyo Night</option>
+              <option value="mocha">Catppuccin Mocha</option>
+              <option value="gruvbox">Gruvbox</option>
+              <option value="dracula">Dracula</option>
+              <option value="nord">Nord</option>
+            </select>
+            <button type="button" class="btn stop-btn" id="btn-d-term-stop" style="display:none" title="Stop running AI process and pause task">■ Stop</button>
+            <button type="button" class="btn" id="btn-d-term-verbose" title="Show/hide raw shell commands and tool calls">Verbose</button>
+            <button type="button" class="btn" id="btn-d-term-errors" title="Toggle errors only">Errors</button>
+            <button type="button" class="btn" id="btn-d-term-copy">Copy</button>
+            <button type="button" class="btn" id="btn-d-term-clear">Clear</button>
+          </div>
+        </div>
+        <div class="term-progress" aria-hidden="true"></div>
+        <div class="term-meta" id="d-term-meta" style="display:none"></div>
+        <div class="term-hold-banner" id="d-term-hold"></div>
+        <div class="term-out" id="d-term-out"><div class="term-empty">No live terminal output for this job yet.</div></div>
+        <button type="button" class="btn primary term-jump" id="btn-d-term-jump" style="display:none">↓ Jump to live</button>
+      </section>
       <section class="ws-pane" id="d-decisions" style="display:none"></section>
       <section class="ws-pane" id="d-visual" style="display:none"></section>
       <section class="ws-pane" id="d-details" style="display:none"></section>
@@ -929,7 +1242,7 @@ const COLUMNS = [
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-human', 'phase-check'], cls: 'human' },
+  { label: 'Needs human', who: 'you', stages: ['needs-human', 'phase-check', 'on-hold'], cls: 'human' },
   { label: 'Done', who: 'pr-ready · merged · rejected', stages: ['pr-ready', 'merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
@@ -976,11 +1289,6 @@ let listenerActive = null
 let watchCommand = 'factory/bin/run --watch --detach'
 let pausedNoticeTimer = null
 let draftSaveTimer = null
-let termJobId = null
-let termOffset = null
-let termAutoScroll = true
-let termErrorsOnly = false
-let termRawLines = []
 const MAX_TERM_NODES = 1200
 const QUICK_PROMPTS = [
   'How does this work in the current code?',
@@ -991,6 +1299,14 @@ const stagedAnswers = new Map() // qid -> { kind, option?, options?, text? }
 const draftFreeText = new Map() // qid -> raw unstaged text
 const draftThreads = new Map() // qid -> unsent thread note
 const pendingAskByQ = new Map() // qid -> { question, loading, error }
+const openDiffs = new Map() // `${jobId}::${repo}::${file}` -> { open, loading, diff, error }
+const draftHumanFeedback = new Map() // jobId -> text
+const draftResumeSteer = new Map() // jobId -> text
+const branchChatByJob = new Map() // jobId -> { messages: [], pending: null | { question, loading, error } }
+const draftBranchChat = new Map() // jobId -> text
+let lastDetailsRenderKey = ''
+let availableProviders = []
+let providersMeta = { available_count: null, probed: false }
 let draftVisualFeedback = ''
 
 const LEVEL_RANK = { careful: 0, yours: 1, check: 2, skim: 3 }
@@ -1328,11 +1644,13 @@ function verdictOf(line) {
 async function roundVerdicts(job, n) {
   const key = `${job.id}/${n}`
   if (roundCache.has(key)) return roundCache.get(key)
-  const dir = `jobs/${job.id}/round-${n}/`
-  const v = { gate: verdictOf(await fetchFirst(dir + 'checks.md')), reviews: {} }
+  const reportUrl = (file) => useApi
+    ? apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/report/round-${n}/${file}`)
+    : `jobs/${job.id}/round-${n}/${file}`
+  const v = { gate: verdictOf(await fetchFirst(reportUrl('checks.md'))), reviews: {} }
   if (v.gate === 'PASS') {
     await Promise.all(Object.keys(job.agents?.reviewers || {}).map(async (r) => {
-      v.reviews[r] = verdictOf(await fetchFirst(`${dir}review-${r}.md`))
+      v.reviews[r] = verdictOf(await fetchFirst(reportUrl(`review-${r}.md`)))
     }))
   }
   const settled = v.gate === 'FAIL' || (v.gate === 'PASS' && Object.values(v.reviews).every((x) => x === 'PASS' || x === 'CHANGES'))
@@ -1342,18 +1660,19 @@ async function roundVerdicts(job, n) {
 
 function chip(label, v, waiting, title, extra = '') {
   const cls = ['PASS', 'CHANGES', 'FAIL'].includes(v) ? v : v === 'pending' ? (waiting ? 'wait' : '') : 'bad'
-  return `<span class="chip ${extra} ${cls}" title="${esc(title)}: ${esc(v)}">${esc(label)}</span>`
+  const icon = v === 'PASS' ? '✓ ' : v === 'CHANGES' ? '△ ' : v === 'FAIL' ? '✕ ' : ''
+  return `<span class="chip ${extra} ${cls}" title="${esc(title)}: ${esc(v)}">${icon}${esc(label)}</span>`
 }
 
 function roundRow(job, n, v) {
   const current = n === job.round
   const cells = [chip('gate', v.gate, current && job.stage === 'gate', 'gate', 'gate')]
   if (v.gate === 'PASS') {
-    for (const r of Object.keys(job.agents.reviewers)) {
+    for (const r of Object.keys(job.agents?.reviewers || {})) {
       cells.push(chip(SHORT[r] || r, v.reviews[r], current && job.stage === 'review', r))
     }
   }
-  return `<div class="round"><span class="r">R${n}</span>${cells.join('')}</div>`
+  return `<div class="round"><span class="r">Round ${n}</span><div class="round-chips">${cells.join('')}</div></div>`
 }
 
 function elapsed(job) {
@@ -1386,13 +1705,15 @@ function links(job) {
 function card(job, rounds) {
   const live = LIVE.has(job.stage)
   const human = job.stage === 'needs-human' || job.stage === 'phase-check'
+  const isHold = job.stage === 'on-hold'
   const done = job.stage === 'merged' || job.stage === 'rejected'
   const [num, ...slug] = job.id.split('-')
   const phases = Array.isArray(job.phases) ? job.phases : []
   const phaseLabel = job.stage === 'phase-check' && phases.length
     ? `phase ${Math.min(Number(job.current_phase || 1), phases.length)}/${phases.length}`
     : ''
-  const flag = job.stage === 'phase-check' ? `<span class="flag">${esc(phaseLabel || 'verify phase')}</span>`
+  const flag = isHold ? '<span class="flag wait">on hold</span>'
+    : job.stage === 'phase-check' ? `<span class="flag">${esc(phaseLabel || 'verify phase')}</span>`
     : job.stage === 'needs-human' ? '<span class="flag">your call</span>'
     : job.stage === 'grill' ? `<span class="flag wait">grill${job.grill_summary?.open ? ` (${job.grill_summary.open})` : ''}</span>`
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
@@ -1414,8 +1735,21 @@ function card(job, rounds) {
   const routeBadge = latest
     ? `<div class="route-badge" title="${esc(`${latest.provider}/${latest.model} (${latest.effort_applied || latest.effort})`)}"><span>${esc(latest.provider)}/${esc(latest.model)} · ${esc(latest.effort_applied || latest.effort || '-')}</span>${fbCount ? `<span class="fb">${fbCount} fallback${fbCount > 1 ? 's' : ''}</span>` : ''}</div>`
     : ''
+  const act = job.live_activity || null
+  const activeRun = act?.active_runs?.length ? act.active_runs[act.active_runs.length - 1] : null
+  const liveLine = stripAnsi(activeRun?.last_line || act?.last_line || '').replace(/\s+/g, ' ').trim()
+  const stageRole = activeRun?.role || (job.stage === 'build' ? 'builder' : job.stage)
+  const liveBox = (live || act?.active)
+    ? `<div class="card-live" title="${esc(liveLine || `Running ${stageRole}…`)}">
+        <div class="card-live-head">
+          <span class="card-live-label"><span class="live-spinner" aria-hidden="true"></span><span>${esc(stageRole)}</span>${liveLine ? '' : '<span class="card-live-sub">· Working…</span>'}</span>
+          <span class="hint-open">Terminal →</span>
+        </div>
+        ${liveLine ? `<div class="card-live-cmd">${esc(liveLine)}</div>` : ''}
+      </div>`
+    : ''
   return `
-    <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
+    <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${isHold ? 'hold' : ''} ${done ? 'done' : ''} ${job.stage}"
              data-job="${esc(job.id)}" tabindex="0">
       <div class="card-top">
         ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
@@ -1427,9 +1761,25 @@ function card(job, rounds) {
       ${stageTrack}
       <div class="links">${links(job)}</div>
       ${routeBadge}
+      ${liveBox}
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${job.stage === 'phase-check' ? 'Verify phase in Deliberation to continue' : (job.pr ? `merge PR #${job.pr} to approve<br>` : '') + 'or give feedback: /factory &lt;anything&gt;'}</div>` : ''}
+      ${isHold
+        ? `<div class="card-hold-box">
+            <div class="ch-head">
+              <span>${esc(job.hold?.reason === 'provider_quota' || job.hold?.reason === 'provider_rate_limit' ? `Usage limit · ${job.hold?.provider || 'provider'}` : `On hold · ${job.hold?.resume_stage || 'paused'}`)}</span>
+              <span>Switch or resume →</span>
+            </div>
+            <div class="ch-body">${esc(job.hold?.retry_hint ? `${job.hold.retry_hint} · paused at ${job.hold.resume_stage || 'build'}` : (job.hold?.message || 'Paused until resumed or switched to another provider.'))}</div>
+          </div>`
+        : human && job.stage === 'needs-human'
+        ? `<div class="card-human-reason">
+            <div class="chr-head"><span>${esc(job.needs_human_reason?.label || 'Needs your call')}</span><span>Review &amp; act →</span></div>
+            <div class="chr-body">${esc(job.needs_human_reason?.summary || (job.pr ? `Merge PR #${job.pr} or open to give feedback.` : 'Open card to review diff, continue to gate, open PR, or send feedback.'))}</div>
+          </div>`
+        : human
+          ? `<div class="hint">Verify phase in Deliberation to continue</div>`
+          : ''}
     </article>`
 }
 
@@ -1491,25 +1841,34 @@ function stripAnsi(str) {
   return String(str || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, '')
 }
 
-function resetTerminalView(jobId = null) {
-  termJobId = jobId
-  termOffset = null
-  termAutoScroll = true
-  termRawLines = []
-  const out = $('term-out')
-  if (out) out.innerHTML = '<div class="term-empty">No live terminal output for this job yet.</div>'
-  const jump = $('btn-term-jump')
-  if (jump) jump.style.display = 'none'
-  const st = $('term-status')
-  if (st) { st.className = 'term-status'; st.textContent = 'Idle' }
+const TERM_THEMES = new Set(['tokyo-night', 'mocha', 'gruvbox', 'dracula', 'nord'])
+let termTheme = (() => {
+  try {
+    const saved = localStorage.getItem('factory-term-theme')
+    return TERM_THEMES.has(saved) ? saved : 'tokyo-night'
+  } catch { return 'tokyo-night' }
+})()
+
+function applyTermTheme(name) {
+  const next = TERM_THEMES.has(name) ? name : 'tokyo-night'
+  termTheme = next
+  try { localStorage.setItem('factory-term-theme', next) } catch {}
+  document.querySelectorAll('.term-surface').forEach((el) => el.setAttribute('data-term-theme', next))
+  document.querySelectorAll('[data-term-theme-select]').forEach((sel) => { sel.value = next })
 }
 
-function buildTerminalNode(ev) {
+function buildTerminalNode(ev, { errorsOnly = false, verbose = false } = {}) {
   const div = document.createElement('div')
   if (ev.type === 'start') {
     div.className = 'term-head'
     const ts = formatChatTime(ev.ts)
-    div.innerHTML = `<span><span class="role">▸ ${esc(ev.role || 'agent')}</span>${ev.provider ? ` · ${esc(ev.provider)}` : ''}</span><span class="meta">${esc(ts)}</span>`
+    const effort = ev.effort_applied || ev.effort || ''
+    const prov = ev.provider_name && ev.model ? `${ev.provider_name}/${ev.model}` : (ev.provider || '')
+    const segs = [`<span class="role">▸ ${esc(ev.role || 'agent')}</span>`]
+    if (prov) segs.push(`<span class="prov">${esc(prov)}</span>`)
+    if (effort) segs.push(`<span class="eff">${esc(effort)}</span>`)
+    if (ev.cwd) segs.push(`<span class="dir">${esc(ev.cwd)}</span>`)
+    div.innerHTML = `<span>${segs.join(' · ')}</span><span class="meta">${esc(ts)}</span>`
     return div
   }
   if (ev.type === 'end') {
@@ -1520,73 +1879,229 @@ function buildTerminalNode(ev) {
     return div
   }
   const clean = stripAnsi(ev.text || '')
-  const isErr = ev.stream === 'stderr' || /^error:/i.test(clean)
+  const isErr = ev.stream === 'stderr' || /^(error|fail|✗|✕)[:\s]/i.test(clean) || /\(exit [1-9]\d*\)\s*$/.test(clean)
   const isCmd = clean.startsWith('$ ')
+  const isTool = clean.startsWith('tool: ')
   const isThink = clean.startsWith('[thinking]')
-  div.className = `term-line${isErr ? ' stderr' : (isCmd ? ' cmd' : (isThink ? ' think' : ''))}`
+  const isTokens = /^tokens:\s*/i.test(clean)
+  const isOk = !isErr && (/^(report ready:|✓|✔|PASS\b|GATE:\s*PASS)/i.test(clean) || /\(exit 0\)\s*$/.test(clean))
+  const isVerbose = !isErr && (isCmd || isTool || isTokens)
+  const cls = isCmd ? 'cmd' : (isErr ? 'stderr' : (isTool ? 'tool' : (isThink ? 'think' : (isOk ? 'ok' : ''))))
+  div.className = `term-line${cls ? ` ${cls}` : ''}`
   div.dataset.isErr = isErr ? '1' : '0'
-  div.textContent = clean
-  if (termErrorsOnly && !isErr) div.style.display = 'none'
+  div.dataset.isVerbose = isVerbose ? '1' : '0'
+  if (isCmd) {
+    const exitMatch = clean.match(/^(.*?)(\s*\(exit (\d+)\))\s*$/)
+    const cmdBody = exitMatch ? exitMatch[1].slice(2) : clean.slice(2)
+    const exitHtml = exitMatch
+      ? `<span class="t-exit ${exitMatch[3] === '0' ? 'ok' : 'fail'}">exit ${esc(exitMatch[3])}</span>`
+      : ''
+    div.innerHTML = `<span class="t-prompt">$</span>${esc(cmdBody)}${exitHtml}`
+  } else if (isTool) {
+    div.innerHTML = `<span class="t-tag">tool:</span> ${esc(clean.slice(6))}`
+  } else {
+    div.textContent = clean
+  }
+  if ((errorsOnly && !isErr) || (!errorsOnly && !verbose && isVerbose)) div.style.display = 'none'
   return div
 }
 
-function applyTerminalFilter() {
-  const out = $('term-out')
-  if (!out) return
-  out.querySelectorAll('.term-line').forEach((el) => {
-    el.style.display = (termErrorsOnly && el.dataset.isErr !== '1') ? 'none' : ''
-  })
+function resolveTerminalMeta(jobId, run) {
+  const job = jobs.find((j) => j.id === jobId) || null
+  const stages = job?.routing?.stages || {}
+  const roleRoute = (run?.role && stages[run.role]) || null
+  const stageEntries = Object.entries(stages)
+  const latestRoute = roleRoute || (stageEntries.length ? stageEntries[stageEntries.length - 1][1] : null)
+  let provider = run?.provider_name || ''
+  let model = run?.model || ''
+  if (!provider && run?.provider) {
+    const slash = run.provider.indexOf('/')
+    if (slash > 0) {
+      provider = run.provider.slice(0, slash)
+      if (!model) model = run.provider.slice(slash + 1)
+    } else {
+      provider = run.provider
+    }
+  }
+  if (!provider && latestRoute?.provider) provider = latestRoute.provider
+  if (!model && latestRoute?.model) model = latestRoute.model
+  const effort = run?.effort_applied || run?.effort || latestRoute?.effort_applied || latestRoute?.effort || ''
+  const cwd = run?.cwd || job?.worktree || job?.target_repos?.[0]?.path || ''
+  return { role: run?.role || job?.stage || '', provider, model, effort, cwd, pid: run?.pid || null }
 }
 
-async function pollTerminal(jobId) {
-  const badge = $('badge-terminal')
-  if (!useApi || !jobId) {
-    if (badge) badge.style.display = 'none'
-    return
+function createTerminalController({ outId, statusId, metaId, badgeId, jumpId, stopBtnId, errorsBtnId, verboseBtnId, copyBtnId }) {
+  const savedVerbose = (() => { try { return localStorage.getItem('factory-term-verbose') === '1' } catch { return false } })()
+  const state = { jobId: null, offset: null, autoScroll: true, errorsOnly: false, verbose: savedVerbose, rawLines: [] }
+  $(verboseBtnId)?.classList.toggle('active-opt', state.verbose)
+
+  function renderMeta(jobId, run) {
+    const el = $(metaId)
+    if (!el) return
+    const meta = resolveTerminalMeta(jobId, run)
+    const items = []
+    if (meta.provider) items.push(`<span class="term-meta-item prov"><span class="term-meta-k">Provider</span><span class="term-meta-v">${esc(meta.provider)}</span></span>`)
+    if (meta.model) items.push(`<span class="term-meta-item model"><span class="term-meta-k">Model</span><span class="term-meta-v">${esc(meta.model)}</span></span>`)
+    if (meta.effort) items.push(`<span class="term-meta-item effort"><span class="term-meta-k">Effort</span><span class="term-meta-v">${esc(meta.effort)}</span></span>`)
+    if (meta.cwd) items.push(`<span class="term-meta-item dir" title="${esc(meta.cwd)}"><span class="term-meta-k">Dir</span><span class="term-meta-v">${esc(meta.cwd)}</span></span>`)
+    if (!items.length) {
+      el.style.display = 'none'
+      el.innerHTML = ''
+      return
+    }
+    el.style.display = 'flex'
+    el.innerHTML = items.join('')
   }
-  if (termJobId !== jobId) resetTerminalView(jobId)
-  try {
-    const qs = termOffset === null ? 'tail=65536' : `offset=${termOffset}`
-    const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/terminal?${qs}`), { cache: 'no-store' })
-    if (!res.ok) return
-    const data = await res.json()
-    if (termJobId !== jobId) return
-    const activeRuns = data.active_runs || []
-    const isLive = activeRuns.length > 0
-    if (badge) badge.style.display = isLive ? 'inline-flex' : 'none'
-    const st = $('term-status')
-    if (st) {
-      st.className = `term-status ${isLive ? 'live' : ''}`
-      st.textContent = isLive
-        ? `Running: ${activeRuns.map((r) => r.role).join(', ')}`
-        : (data.size > 0 ? 'Idle' : 'No activity yet')
+
+  function reset(jobId = null) {
+    state.jobId = jobId
+    state.offset = null
+    state.autoScroll = true
+    state.rawLines = []
+    const out = $(outId)
+    if (out) out.innerHTML = '<div class="term-empty">No live terminal output for this job yet.</div>'
+    const jump = $(jumpId)
+    if (jump) jump.style.display = 'none'
+    const st = $(statusId)
+    st?.closest('.term-surface')?.classList.remove('is-live')
+    if (st) { st.className = 'term-status'; st.textContent = 'Idle' }
+    const stopBtn = $(stopBtnId)
+    if (stopBtn) stopBtn.style.display = 'none'
+    renderMeta(jobId, null)
+  }
+
+  function applyFilter() {
+    const out = $(outId)
+    if (!out) return
+    out.querySelectorAll('.term-line').forEach((el) => {
+      const hideForErr = state.errorsOnly && el.dataset.isErr !== '1'
+      const hideForVerbose = !state.errorsOnly && !state.verbose && el.dataset.isVerbose === '1'
+      el.style.display = (hideForErr || hideForVerbose) ? 'none' : ''
+    })
+  }
+
+  async function poll(jobId) {
+    const badge = $(badgeId)
+    if (!useApi || !jobId) {
+      if (badge) badge.style.display = 'none'
+      return
     }
-    const out = $('term-out')
-    if (data.reset) {
-      termRawLines = []
-      if (out) out.innerHTML = ''
-    }
-    termOffset = data.offset
-    const entries = data.entries || []
-    if (entries.length && out) {
-      const empty = out.querySelector('.term-empty')
-      if (empty) empty.remove()
-      const frag = document.createDocumentFragment()
-      for (const ev of entries) {
-        frag.appendChild(buildTerminalNode(ev))
-        const txt = ev.type === 'line' ? stripAnsi(ev.text || '') : ev.type === 'start' ? `▸ ${ev.role} (${ev.provider || ''})` : `exit ${ev.exit_code}`
-        termRawLines.push(txt)
+    if (state.jobId !== jobId) reset(jobId)
+    try {
+      const qs = state.offset === null ? 'tail=65536' : `offset=${state.offset}`
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/terminal?${qs}`), { cache: 'no-store' })
+      if (!res.ok) return
+      const data = await res.json()
+      if (state.jobId !== jobId) return
+      const activeRuns = data.active_runs || []
+      const isLive = activeRuns.length > 0
+      const activeOrLatest = isLive ? activeRuns[activeRuns.length - 1] : (data.latest_run || null)
+      if (badge) badge.style.display = isLive ? 'inline-flex' : 'none'
+      const st = $(statusId)
+      st?.closest('.term-surface')?.classList.toggle('is-live', isLive)
+      const stopBtn = $(stopBtnId)
+      if (stopBtn) { stopBtn.style.display = isLive ? '' : 'none'; stopBtn.disabled = false; stopBtn.textContent = '■ Stop' }
+      if (st) {
+        st.className = `term-status ${isLive ? 'live' : ''}`
+        st.textContent = isLive
+          ? `Running: ${activeRuns.map((r) => r.role + (r.pid ? ` (pid ${r.pid})` : '')).join(', ')}`
+          : (data.size > 0 ? 'Idle' : 'No activity yet')
       }
-      out.appendChild(frag)
-      while (out.childNodes.length > MAX_TERM_NODES) out.removeChild(out.firstChild)
-      if (termRawLines.length > MAX_TERM_NODES) termRawLines = termRawLines.slice(-MAX_TERM_NODES)
-      if (termAutoScroll) {
-        out.scrollTop = out.scrollHeight
-        const jump = $('btn-term-jump')
-        if (jump) jump.style.display = 'none'
+      renderMeta(jobId, activeOrLatest)
+      const out = $(outId)
+      if (data.reset) {
+        state.rawLines = []
+        if (out) out.innerHTML = ''
       }
+      state.offset = data.offset
+      const entries = data.entries || []
+      if (entries.length && out) {
+        const empty = out.querySelector('.term-empty')
+        if (empty) empty.remove()
+        const frag = document.createDocumentFragment()
+        for (const ev of entries) {
+          frag.appendChild(buildTerminalNode(ev, { errorsOnly: state.errorsOnly, verbose: state.verbose }))
+          const txt = ev.type === 'line' ? stripAnsi(ev.text || '') : ev.type === 'start' ? `▸ ${ev.role} (${ev.provider || ''})` : `exit ${ev.exit_code}`
+          state.rawLines.push(txt)
+        }
+        out.appendChild(frag)
+        while (out.childNodes.length > MAX_TERM_NODES) out.removeChild(out.firstChild)
+        if (state.rawLines.length > MAX_TERM_NODES) state.rawLines = state.rawLines.slice(-MAX_TERM_NODES)
+        if (state.autoScroll) {
+          out.scrollTop = out.scrollHeight
+          const jump = $(jumpId)
+          if (jump) jump.style.display = 'none'
+        }
+      }
+    } catch {}
+  }
+
+  function toggleErrors() {
+    state.errorsOnly = !state.errorsOnly
+    $(errorsBtnId)?.classList.toggle('primary', state.errorsOnly)
+    applyFilter()
+  }
+
+  function setVerbose(next) {
+    state.verbose = Boolean(next)
+    $(verboseBtnId)?.classList.toggle('active-opt', state.verbose)
+    applyFilter()
+  }
+
+  function toggleVerbose() {
+    const next = !state.verbose
+    try { localStorage.setItem('factory-term-verbose', next ? '1' : '0') } catch {}
+    setVerbose(next)
+    return next
+  }
+
+  function clear() {
+    state.rawLines = []
+    const out = $(outId)
+    if (out) out.innerHTML = '<div class="term-empty">Cleared local view. Waiting for new output…</div>'
+  }
+
+  async function copy() {
+    const btn = $(copyBtnId)
+    try { await navigator.clipboard.writeText(state.rawLines.join('\n')) } catch {}
+    if (btn) {
+      btn.textContent = 'Copied ✓'
+      setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy' }, 1400)
     }
-  } catch {}
+  }
+
+  function jumpToLive() {
+    state.autoScroll = true
+    const out = $(outId)
+    if (out) out.scrollTop = out.scrollHeight
+    const jump = $(jumpId)
+    if (jump) jump.style.display = 'none'
+  }
+
+  function bindScroll() {
+    $(outId)?.addEventListener('scroll', () => {
+      const out = $(outId)
+      if (!out) return
+      state.autoScroll = (out.scrollHeight - out.scrollTop - out.clientHeight) < 32
+      const jump = $(jumpId)
+      if (jump) jump.style.display = state.autoScroll ? 'none' : ''
+    })
+  }
+
+  return { reset, poll, toggleErrors, toggleVerbose, setVerbose, clear, copy, jumpToLive, bindScroll }
+}
+
+const delibTerm = createTerminalController({
+  outId: 'term-out', statusId: 'term-status', metaId: 'term-meta',
+  badgeId: 'badge-terminal', jumpId: 'btn-term-jump', stopBtnId: 'btn-term-stop', errorsBtnId: 'btn-term-errors', verboseBtnId: 'btn-term-verbose', copyBtnId: 'btn-term-copy',
+})
+const drawerTerm = createTerminalController({
+  outId: 'd-term-out', statusId: 'd-term-status', metaId: 'd-term-meta',
+  badgeId: 'badge-d-terminal', jumpId: 'btn-d-term-jump', stopBtnId: 'btn-d-term-stop', errorsBtnId: 'btn-d-term-errors', verboseBtnId: 'btn-d-term-verbose', copyBtnId: 'btn-d-term-copy',
+})
+
+function pollTerminal(jobId) {
+  return delibTerm.poll(jobId)
 }
 
 function delibCardsKey(job, grill, qs) {
@@ -2158,6 +2673,16 @@ async function poll() {
           updateListenerBadge(Boolean(ldata.active))
         }
       } catch {}
+      if (!availableProviders.length) {
+        try {
+          const pres = await fetch(apiUrl('/api/providers'), { cache: 'no-store' })
+          if (pres.ok) {
+            const pdata = await pres.json()
+            availableProviders = Array.isArray(pdata.providers) ? pdata.providers : []
+            providersMeta = { available_count: pdata.available_count ?? null, probed: Boolean(pdata.probed) }
+          }
+        } catch {}
+      }
     } else {
       updateListenerBadge(null)
     }
@@ -2343,18 +2868,172 @@ function setWsTab(tab) {
   $('d-body').classList.toggle('full', !isReports)
   $('d-files').style.display = isReports ? '' : 'none'
   $('d-reports-wrap').style.display = isReports ? '' : 'none'
+  $('d-terminal').style.display = tab === 'terminal' ? 'flex' : 'none'
   $('d-decisions').style.display = tab === 'decisions' ? '' : 'none'
   $('d-visual').style.display = tab === 'visual' ? '' : 'none'
   $('d-details').style.display = tab === 'details' ? '' : 'none'
+  if (tab === 'terminal' && openJobId) drawerTerm.poll(openJobId)
 }
 
-function renderDetailsPane(job, details) {
+function formatDiffHtml(diffText) {
+  if (!diffText || !diffText.trim()) return '<div class="diff-line meta">(no diff hunks)</div>'
+  return diffText.split('\n').map((line) => {
+    const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ')
+      ? 'meta'
+      : line.startsWith('@@')
+        ? 'hunk'
+        : line.startsWith('+')
+          ? 'add'
+          : line.startsWith('-')
+            ? 'del'
+            : ''
+    return `<div class="diff-line${cls ? ` ${cls}` : ''}">${esc(line)}</div>`
+  }).join('')
+}
+
+function renderDetailsPane(job, details, { force = false } = {}) {
   const host = $('d-details')
   if (!host) return
   if (!details) {
     host.innerHTML = '<p class="note">Details unavailable in static mode.</p>'
     return
   }
+  const activeEl = document.activeElement
+  if (!force && activeEl && host.contains(activeEl) && activeEl.matches('[data-human-feedback-input], [data-branch-chat-input], [data-resume-steer-input]')) {
+    return
+  }
+  const chatState = branchChatByJob.get(job.id) || { messages: [], pending: null }
+  const openDiffKeys = [...openDiffs.entries()].filter(([k, v]) => k.startsWith(`${job.id}::`) && v.open).map(([k, v]) => [k, v.loading, v.diff?.length || 0, v.error || ''])
+  const renderKey = JSON.stringify([job.id, details.stage, details.round, details.hold, details.provider_override, details.model_override, details.effort_override, details.needs_human_reason, details.changed_files?.total, details.gate?.verdict, details.repos?.map((r) => r.commit), openDiffKeys, chatState.messages.length, chatState.pending, availableProviders.length, providersMeta.available_count])
+  if (!force && renderKey === lastDetailsRenderKey) return
+  lastDetailsRenderKey = renderKey
+
+  const getProvidersList = () => (availableProviders.length
+    ? availableProviders
+    : [
+        { name: 'claude', available: null, supports_effort: true, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] },
+        { name: 'codex', available: null, supports_effort: true, models: ['default', 'gpt-5.4', 'gpt-5.4-mini'] },
+        { name: 'gemini', available: null, supports_effort: false, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+      ])
+
+  const buildModelOptionsHtml = (providerName, currentModel) => {
+    const provs = getProvidersList()
+    const p = provs.find((x) => x.name === providerName)
+    const models = p ? (p.models || []) : []
+    const chosen = currentModel && models.includes(currentModel) ? currentModel : 'auto'
+    return [
+      `<option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Model: Auto</option>`,
+      ...models.map((m) => `<option value="${esc(m)}" ${chosen === m ? 'selected' : ''}>${esc(m)}</option>`),
+    ].join('')
+  }
+
+  const buildProviderControls = (prefix, jobId, currentOverride, currentModel, currentEffort, failedProvider = null) => {
+    const provs = getProvidersList()
+    const altAvail = failedProvider
+      ? provs.find((p) => p.name !== failedProvider && p.available === true)?.name || ''
+      : ''
+    const chosenProv = currentOverride || altAvail || 'auto'
+    const chosenProvObj = provs.find((p) => p.name === chosenProv) || null
+    const effortSupported = chosenProv === 'auto' || chosenProvObj?.supports_effort !== false
+    const chosenEffort = effortSupported ? (currentEffort || 'auto') : 'auto'
+    const provOpts = [
+      `<option value="auto" ${chosenProv === 'auto' ? 'selected' : ''}>Provider: Auto</option>`,
+      ...provs.map((p) => {
+        const reasonTag = p.available === false && p.reason ? ` · ${p.reason}` : ''
+        const tag = p.available === true ? 'available' : p.available === false ? `unavailable${reasonTag}` : 'configured'
+        const lim = failedProvider && p.name === failedProvider ? ' · limit hit' : ''
+        const dis = p.available === false ? 'disabled' : ''
+        return `<option value="${esc(p.name)}" ${chosenProv === p.name ? 'selected' : ''} ${dis}>${esc(p.name)} (${esc(tag + lim)})</option>`
+      }),
+    ]
+    const effOpts = [
+      `<option value="auto" ${chosenEffort === 'auto' ? 'selected' : ''}>${effortSupported ? 'Effort: Auto' : 'Effort: n/a'}</option>`,
+      ...['low', 'medium', 'high'].map((e) => `<option value="${e}" ${chosenEffort === e ? 'selected' : ''}>Effort: ${e}</option>`),
+    ]
+    return `
+      <select class="provider-select" id="${esc(prefix)}-prov-${esc(jobId)}" data-prov-group="${esc(prefix)}" data-prov-job="${esc(jobId)}" aria-label="Provider">${provOpts.join('')}</select>
+      <select class="provider-select" id="${esc(prefix)}-model-${esc(jobId)}" aria-label="Model" ${chosenProv === 'auto' ? 'disabled' : ''}>${buildModelOptionsHtml(chosenProv, currentModel)}</select>
+      <select class="provider-select compact" id="${esc(prefix)}-effort-${esc(jobId)}" aria-label="Effort" ${effortSupported ? '' : 'disabled'}>${effOpts.join('')}</select>`
+  }
+
+  const hold = details.hold || job.hold || null
+  const isTerminalStage = ['pr-ready', 'merged', 'rejected'].includes(details.stage)
+  const noneAvailable = providersMeta.probed && providersMeta.available_count === 0
+  const noneAvailReasons = availableProviders.map((p) => `${p.name}: ${p.reason || 'unavailable'}`).join(' · ')
+  const noneAvailBanner = noneAvailable
+    ? `<div class="provider-warn">⚠ No providers are currently available (${esc(noneAvailReasons)}). Wait for quota reset or configure a provider CLI, then click <strong>Refresh providers</strong>.</div>`
+    : ''
+  const holdTitle = hold?.reason === 'provider_quota' || hold?.reason === 'provider_rate_limit'
+    ? `Paused: ${hold.provider || 'provider'} usage limit hit`
+    : hold?.reason === 'user_stopped'
+      ? 'Stopped by you'
+      : 'Task on hold'
+  const holdCardHtml = details.stage === 'on-hold'
+    ? `<section class="hold-action-card">
+        <div class="det-head">
+          <h4>${esc(holdTitle)}</h4>
+          <span class="cer-badge big_or_fuzzy">ON HOLD · ${esc(hold?.resume_stage || 'build')}</span>
+        </div>
+        <p class="ha-reason">${esc(hold?.message || 'Task is paused and will not run until you resume it or switch providers.')}${hold?.retry_hint ? ` <strong>(${esc(hold.retry_hint)})</strong>` : ''}</p>
+        ${noneAvailBanner}
+        <div class="human-feedback-row" style="margin-bottom:10px">
+          <textarea data-resume-steer-input="${esc(job.id)}" placeholder="Optional steering instructions before resuming (e.g. skip E2E, focus on X, undo Y)…">${esc(draftResumeSteer.get(job.id) || '')}</textarea>
+        </div>
+        <div class="provider-row">
+          ${buildProviderControls('resume', job.id, details.provider_override, details.model_override, details.effort_override, hold?.provider)}
+          <button type="button" class="btn primary" data-resume-job="${esc(job.id)}" ${noneAvailable ? 'disabled' : ''}>Resume task</button>
+          ${Number(details.round || 0) >= 1 ? `<button type="button" class="btn" data-human-action="resume-gate" data-job-id="${esc(job.id)}">Continue to Gate → Review</button>` : ''}
+          ${Number(details.round || 0) >= 1 ? `<button type="button" class="btn" data-human-action="approve" data-job-id="${esc(job.id)}">Open PR now</button>` : ''}
+          <button type="button" class="btn" data-refresh-providers>Refresh providers</button>
+          <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
+        </div>
+        <div class="human-action-status" id="hold-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
+
+  const activeOverrideSummary = [details.provider_override || 'auto', details.model_override, details.effort_override].filter(Boolean).join(' · ')
+  const isLiveStage = LIVE.has(details.stage)
+  const controlCardHtml = useApi && !isTerminalStage && details.stage !== 'on-hold'
+    ? `<section class="det-card">
+        <div class="det-head">
+          <h4>Provider, Model &amp; Hold</h4>
+          <span class="kbd-hint">Override: ${esc(activeOverrideSummary)}</span>
+        </div>
+        <div class="provider-row">
+          ${buildProviderControls('switch', job.id, details.provider_override, details.model_override, details.effort_override)}
+          <button type="button" class="btn" data-switch-provider-job="${esc(job.id)}">Apply</button>
+          ${isLiveStage
+            ? `<button type="button" class="btn" data-stop-job="${esc(job.id)}" style="margin-left:auto;color:var(--human);border-color:color-mix(in srgb, var(--human) 55%, var(--line));font-weight:600">■ Stop &amp; Hold now</button>`
+            : `<button type="button" class="btn" data-hold-job="${esc(job.id)}" style="margin-left:auto;color:var(--changes);border-color:color-mix(in srgb, var(--changes) 45%, var(--line))">Put on hold</button>`}
+        </div>
+        <div class="human-action-status" id="ctrl-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
+
+  const reason = details.needs_human_reason || job.needs_human_reason || null
+  const humanCardHtml = details.stage === 'needs-human'
+    ? `<section class="human-action-card">
+        <div class="det-head">
+          <h4>${esc(reason?.label || 'Needs your call')}</h4>
+          <div style="display:flex;align-items:center;gap:8px">
+            ${reason?.report_path ? `<button type="button" class="btn" data-drawer-report="${esc(reason.report_path)}" style="padding:2px 8px;font-size:11px">View ${esc(reason.report_path)}</button>` : ''}
+            <span class="cer-badge high_stakes">ACTION REQUIRED</span>
+          </div>
+        </div>
+        <p class="ha-reason">${esc(reason?.summary || 'Review the build summary and changed files below, then choose how to proceed.')}</p>
+        <div class="human-action-btns">
+          <button type="button" class="btn primary" data-human-action="resume-gate" data-job-id="${esc(job.id)}">Continue to Gate → Review</button>
+          <button type="button" class="btn" data-human-action="approve" data-job-id="${esc(job.id)}">Open PR now</button>
+          <button type="button" class="btn" data-reject-job="${esc(job.id)}" style="color:var(--human);border-color:color-mix(in srgb, var(--human) 45%, var(--line))">Reject</button>
+        </div>
+        <div class="human-feedback-row">
+          <textarea data-human-feedback-input="${esc(job.id)}" placeholder="Or give feedback / instructions to rebuild (e.g. fix X, skip Y)…">${esc(draftHumanFeedback.get(job.id) || '')}</textarea>
+          <button type="button" class="btn" data-human-feedback="${esc(job.id)}">Send feedback &amp; rebuild</button>
+        </div>
+        <div class="human-action-status" id="ha-status-${esc(job.id)}" style="display:none"></div>
+      </section>`
+    : ''
+
   const reposHtml = (details.repos || []).map((r) => `
     <div class="det-repo">
       <div class="det-kv">
@@ -2363,7 +3042,7 @@ function renderDetailsPane(job, details) {
         <span class="k">Directory</span>
         <span class="v"><span>${esc(r.path)}</span><button type="button" class="btn" data-copy-path="${esc(r.path)}" style="padding:2px 7px;font-size:11px">Copy path</button></span>
         <span class="k">Worktree</span>
-        <span class="v"><span>${esc(r.worktree || '—')}</span>${r.worktree_exists ? '' : '<span class="kbd-hint">(not created / cleaned)</span>'}</span>
+        <span class="v"><span>${esc(r.worktree || '—')}</span>${r.worktree_exists ? `<button type="button" class="btn" data-copy-path="${esc(r.worktree)}" style="padding:2px 7px;font-size:11px">Copy worktree</button>` : '<span class="kbd-hint">(not created / cleaned)</span>'}</span>
         <span class="k">Branch</span>
         <span class="v"><span>${esc(r.branch || '—')}</span><span class="kbd-hint">← ${esc(r.base_branch || 'main')}</span>${r.commit ? `<span class="cer-badge">${esc(r.commit)}</span>` : ''}</span>
       </div>
@@ -2393,16 +3072,75 @@ function renderDetailsPane(job, details) {
 
   const cf = details.changed_files || { total: 0, added: 0, deleted: 0, files: [] }
   const filesHtml = cf.files?.length
-    ? `<div class="file-list">${cf.files.map((f) => `
-        <div class="file-row">
+    ? `<div class="file-list">${cf.files.map((f) => {
+        const repoKey = f.repo || details.repos?.[0]?.name || ''
+        const dKey = `${job.id}::${repoKey}::${f.path}`
+        const st = openDiffs.get(dKey)
+        const isOpen = Boolean(st?.open)
+        const diffBody = isOpen
+          ? `<div class="file-diff-box">${st.loading ? '<div class="diff-line meta">Loading diff…</div>' : (st.error ? `<div class="diff-line del">${esc(st.error)}</div>` : formatDiffHtml(st.diff))}</div>`
+          : ''
+        return `
+        <div class="file-row" data-toggle-diff="${esc(f.path)}" data-diff-repo="${esc(repoKey)}" data-diff-job="${esc(job.id)}" role="button" tabindex="0">
+          <span class="f-chev">${isOpen ? '▾' : '▸'}</span>
           <span class="f-st ${esc(f.status)}">${esc(f.status)}</span>
           <span class="f-path" title="${esc(f.path)}">${f.repo ? `<span class="kbd-hint">[${esc(f.repo)}] </span>` : ''}${esc(f.path)}</span>
           <span class="f-stat"><span class="add">+${esc(f.added)}</span><span class="del">-${esc(f.deleted)}</span></span>
-        </div>`).join('')}</div>`
+        </div>${diffBody}`
+      }).join('')}</div>`
     : '<p class="q-body">No changed files detected on this branch yet.</p>'
+
+  const chatMsgs = chatState.messages || []
+  const chatPending = chatState.pending || null
+  const lastChatMsg = chatMsgs[chatMsgs.length - 1]
+  const showOptUser = Boolean(chatPending && !(lastChatMsg && lastChatMsg.who === 'user' && lastChatMsg.text === chatPending.question))
+  const chatRowsHtml = chatMsgs.map((m, idx) => {
+    const isUser = m.who === 'user'
+    const ts = formatChatTime(m.at)
+    const foot = !isUser && details.stage === 'needs-human'
+      ? `<div class="branch-chat-foot"><button type="button" class="btn" data-use-branch-reply="${esc(job.id)}" data-reply-idx="${idx}" style="padding:2px 8px;font-size:11px">Use as rebuild feedback →</button></div>`
+      : ''
+    return `<div class="branch-chat-row ${isUser ? 'user' : 'agent'}">
+      <div class="branch-chat-meta">${isUser ? 'You' : 'Assistant'}${ts ? ` · ${esc(ts)}` : ''}</div>
+      <div class="branch-chat-bubble">${formatChatText(m.text)}${foot}</div>
+    </div>`
+  }).join('')
+  const pendingChatHtml = chatPending
+    ? `${showOptUser ? `<div class="branch-chat-row user"><div class="branch-chat-meta">You</div><div class="branch-chat-bubble">${formatChatText(chatPending.question)}</div></div>` : ''}
+       <div class="branch-chat-row agent">
+         <div class="branch-chat-meta">Assistant</div>
+         <div class="branch-chat-bubble">${chatPending.loading ? '<span style="display:inline-flex;align-items:center;gap:7px"><span class="live-spinner"></span>Inspecting worktree &amp; reports (read-only)…</span>' : `<span style="color:var(--human)">${esc(chatPending.error || 'Request failed')}</span>`}</div>
+       </div>`
+    : ''
+  const branchChatHtml = useApi
+    ? `<section class="det-card">
+        <div class="det-head">
+          <h4>Ask about this branch</h4>
+          <span class="cer-badge small_tweak">READ-ONLY · NO REBUILD</span>
+        </div>
+        <div class="branch-chat-log" id="branch-chat-log-${esc(job.id)}">
+          ${chatRowsHtml || pendingChatHtml
+            ? `${chatRowsHtml}${pendingChatHtml}`
+            : `<div class="branch-chat-empty">Ask anything about what you see in the running app, changed files, or reviewer notes — inspects the worktree read-only without rebuilding or running tests.
+                <div class="branch-chat-chips">
+                  <button type="button" class="btn" data-branch-chat-quick="${esc(job.id)}" data-q="What did the reviewers flag in the latest round?">What did reviewers flag?</button>
+                  <button type="button" class="btn" data-branch-chat-quick="${esc(job.id)}" data-q="Summarize the key changes on this branch and any remaining risks.">Summarize changes &amp; risks</button>
+                </div>
+              </div>`}
+        </div>
+        <div class="branch-chat-composer">
+          <textarea data-branch-chat-input="${esc(job.id)}" placeholder="Ask a question about this branch or worktree (Enter to send, Shift+Enter for newline)…">${esc(draftBranchChat.get(job.id) || '')}</textarea>
+          <button type="button" class="btn primary" data-branch-chat-send="${esc(job.id)}" ${chatPending?.loading ? 'disabled' : ''}>${chatPending?.loading ? 'Asking…' : 'Ask'}</button>
+        </div>
+      </section>`
+    : ''
 
   host.innerHTML = `
     <div class="det-grid">
+      ${holdCardHtml}
+      ${humanCardHtml}
+      ${branchChatHtml}
+      ${controlCardHtml}
       <section class="det-card">
         <div class="det-head"><h4>Repository &amp; Branch</h4></div>
         ${reposHtml}
@@ -2423,7 +3161,7 @@ function renderDetailsPane(job, details) {
       </section>
       <section class="det-card">
         <div class="det-head">
-          <h4>Changed files (${esc(cf.total)} ${cf.total === 1 ? 'file' : 'files'})</h4>
+          <h4>Changed files (${esc(cf.total)} ${cf.total === 1 ? 'file' : 'files'}) <span class="kbd-hint">· click a file to view diff</span></h4>
           <span class="f-stat"><span class="add">+${esc(cf.added)}</span><span class="del">-${esc(cf.deleted)}</span></span>
         </div>
         ${filesHtml}
@@ -2559,10 +3297,27 @@ async function refreshDrawer() {
     try {
       const dres = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/details`), { cache: 'no-store' })
       if (dres.ok) currentDetails = await dres.json()
+      const cres = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(job.id)}/chat`), { cache: 'no-store' })
+      if (cres.ok) {
+        const cdata = await cres.json()
+        const prev = branchChatByJob.get(job.id) || { messages: [], pending: null }
+        branchChatByJob.set(job.id, { messages: cdata.messages || [], pending: prev.pending })
+      }
     } catch {}
     renderDecisionsPane(job, currentGrill)
     await renderVisualPane(job, currentGrill)
     renderDetailsPane(job, currentDetails)
+    const termHoldEl = $('d-term-hold')
+    if (termHoldEl) {
+      if (job.stage === 'on-hold') {
+        const h = job.hold || {}
+        termHoldEl.style.display = 'flex'
+        termHoldEl.innerHTML = `<span>⏸ On hold (${esc(h.reason || 'paused')}${h.retry_hint ? ` · ${esc(h.retry_hint)}` : ''})</span><button type="button" class="btn" data-open-details-tab style="padding:2px 8px;font-size:11px">Switch provider / Resume</button>`
+      } else {
+        termHoldEl.style.display = 'none'
+      }
+    }
+    await drawerTerm.poll(job.id)
   } else {
     renderDetailsPane(job, null)
   }
@@ -2614,11 +3369,13 @@ async function openDrawer(id) {
   const job = jobs.find((j) => j.id === id)
   const defaultTab = !useApi
     ? 'reports'
-    : (job && ['needs-human', 'pr-ready', 'merged', 'rejected'].includes(job.stage))
-      ? 'details'
-      : (job && ['grill', 'needs-info', 'phase-check'].includes(job.stage))
-        ? 'decisions'
-        : 'reports'
+    : (job && (LIVE.has(job.stage) || job.live_activity?.active))
+      ? 'terminal'
+      : (job && ['needs-human', 'on-hold', 'pr-ready', 'merged', 'rejected'].includes(job.stage))
+        ? 'details'
+        : (job && ['grill', 'needs-info', 'phase-check'].includes(job.stage))
+          ? 'decisions'
+          : 'reports'
   setWsTab(defaultTab)
   document.body.classList.add('open')
   try {
@@ -2657,6 +3414,21 @@ function selectCustomOption(qid, { focus = true } = {}) {
 }
 
 document.addEventListener('input', (e) => {
+  const rsEl = e.target.closest('[data-resume-steer-input]')
+  if (rsEl) {
+    draftResumeSteer.set(rsEl.dataset.resumeSteerInput, rsEl.value)
+    return
+  }
+  const hfEl = e.target.closest('[data-human-feedback-input]')
+  if (hfEl) {
+    draftHumanFeedback.set(hfEl.dataset.humanFeedbackInput, hfEl.value)
+    return
+  }
+  const bcEl = e.target.closest('[data-branch-chat-input]')
+  if (bcEl) {
+    draftBranchChat.set(bcEl.dataset.branchChatInput, bcEl.value)
+    return
+  }
   const targetJobId = activeActionJobId()
   const freeEl = e.target.closest('[data-free-q]')
   if (freeEl) {
@@ -2747,6 +3519,47 @@ async function shipBatchSend(targetJobId, extraActions = []) {
   return poll()
 }
 
+async function sendBranchChatQuestion(jobId, rawText) {
+  const question = String(rawText || '').trim()
+  if (!jobId || !question || !useApi) return
+  const prev = branchChatByJob.get(jobId) || { messages: [], pending: null }
+  if (prev.pending?.loading) return
+  draftBranchChat.delete(jobId)
+  branchChatByJob.set(jobId, { messages: prev.messages, pending: { question, loading: true, error: null } })
+  const job = jobs.find((j) => j.id === jobId)
+  if (job && currentDetails) {
+    renderDetailsPane(job, currentDetails, { force: true })
+    const logEl = $(`branch-chat-log-${jobId}`)
+    if (logEl) logEl.scrollTop = logEl.scrollHeight
+  }
+  try {
+    const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/chat`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`)
+    branchChatByJob.set(jobId, { messages: data.messages || prev.messages, pending: null })
+  } catch (err) {
+    branchChatByJob.set(jobId, { messages: prev.messages, pending: { question, loading: false, error: err.message || 'Request failed' } })
+  }
+  const freshJob = jobs.find((j) => j.id === jobId)
+  if (freshJob && currentDetails) {
+    renderDetailsPane(freshJob, currentDetails, { force: true })
+    const logEl = $(`branch-chat-log-${jobId}`)
+    if (logEl) logEl.scrollTop = logEl.scrollHeight
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  const bcIn = e.target.closest('[data-branch-chat-input]')
+  if (bcIn && e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    sendBranchChatQuestion(bcIn.dataset.branchChatInput, bcIn.value)
+  }
+})
+
 document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) return
   if (e.target.closest('#btn-theme')) {
@@ -2759,35 +3572,33 @@ document.addEventListener('click', async (e) => {
     p.style.display = p.style.display === 'none' ? 'flex' : 'none'
     return
   }
-  if (e.target.closest('#btn-term-errors')) {
-    termErrorsOnly = !termErrorsOnly
-    $('btn-term-errors').classList.toggle('primary', termErrorsOnly)
-    applyTerminalFilter()
+  if (e.target.closest('#btn-term-stop') && selectedDelibJobId) {
+    const btn = $('btn-term-stop')
+    btn.disabled = true; btn.textContent = 'Stopping…'
+    try { await fetch(apiUrl(`/api/jobs/${encodeURIComponent(selectedDelibJobId)}/stop`), { method: 'POST' }) } catch {}
+    setTimeout(() => poll(), 400)
     return
   }
-  if (e.target.closest('#btn-term-clear')) {
-    termRawLines = []
-    const out = $('term-out')
-    if (out) out.innerHTML = '<div class="term-empty">Cleared local view. Waiting for new output…</div>'
+  if (e.target.closest('#btn-d-term-stop') && openJobId) {
+    const btn = $('btn-d-term-stop')
+    btn.disabled = true; btn.textContent = 'Stopping…'
+    try {
+      await fetch(apiUrl(`/api/jobs/${encodeURIComponent(openJobId)}/stop`), { method: 'POST' })
+      setWsTab('details')
+      await poll()
+    } catch {}
     return
   }
-  if (e.target.closest('#btn-term-copy')) {
-    const btn = $('btn-term-copy')
-    const txt = termRawLines.join('\n')
-    try { await navigator.clipboard.writeText(txt) } catch {}
-    if (btn) {
-      btn.textContent = 'Copied ✓'
-      setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy' }, 1400)
-    }
-    return
-  }
-  if (e.target.closest('#btn-term-jump')) {
-    termAutoScroll = true
-    const out = $('term-out')
-    if (out) out.scrollTop = out.scrollHeight
-    $('btn-term-jump').style.display = 'none'
-    return
-  }
+  if (e.target.closest('#btn-term-verbose')) { const v = delibTerm.toggleVerbose(); drawerTerm.setVerbose(v); return }
+  if (e.target.closest('#btn-term-errors')) { delibTerm.toggleErrors(); return }
+  if (e.target.closest('#btn-term-clear')) { delibTerm.clear(); return }
+  if (e.target.closest('#btn-term-copy')) { await delibTerm.copy(); return }
+  if (e.target.closest('#btn-term-jump')) { delibTerm.jumpToLive(); return }
+  if (e.target.closest('#btn-d-term-verbose')) { const v = drawerTerm.toggleVerbose(); delibTerm.setVerbose(v); return }
+  if (e.target.closest('#btn-d-term-errors')) { drawerTerm.toggleErrors(); return }
+  if (e.target.closest('#btn-d-term-clear')) { drawerTerm.clear(); return }
+  if (e.target.closest('#btn-d-term-copy')) { await drawerTerm.copy(); return }
+  if (e.target.closest('#btn-d-term-jump')) { drawerTerm.jumpToLive(); return }
   const startListenerEl = e.target.closest('[data-start-listener]')
   if (startListenerEl && useApi) {
     startListenerEl.disabled = true
@@ -2979,9 +3790,214 @@ document.addEventListener('click', async (e) => {
   const copyPathEl = e.target.closest('[data-copy-path]')
   if (copyPathEl) {
     const p = copyPathEl.dataset.copyPath
+    const orig = copyPathEl.textContent
     try { await navigator.clipboard.writeText(p) } catch {}
     copyPathEl.textContent = 'Copied ✓'
-    setTimeout(() => { if (copyPathEl.isConnected) copyPathEl.textContent = 'Copy path' }, 1400)
+    setTimeout(() => { if (copyPathEl.isConnected) copyPathEl.textContent = orig }, 1400)
+    return
+  }
+  const diffEl = e.target.closest('[data-toggle-diff]')
+  if (diffEl && useApi) {
+    const file = diffEl.dataset.toggleDiff
+    const repo = diffEl.dataset.diffRepo || ''
+    const jobId = diffEl.dataset.diffJob || openJobId
+    const dKey = `${jobId}::${repo}::${file}`
+    const prev = openDiffs.get(dKey)
+    const job = jobs.find((j) => j.id === jobId)
+    if (prev?.open) {
+      openDiffs.set(dKey, { ...prev, open: false })
+      if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+      return
+    }
+    if (prev && prev.diff !== undefined) {
+      openDiffs.set(dKey, { ...prev, open: true })
+      if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+      return
+    }
+    openDiffs.set(dKey, { open: true, loading: true })
+    if (job && currentDetails) renderDetailsPane(job, currentDetails, { force: true })
+    try {
+      const qs = `file=${encodeURIComponent(file)}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/diff?${qs}`), { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      openDiffs.set(dKey, { open: true, loading: false, diff: data.diff || '' })
+    } catch (err) {
+      openDiffs.set(dKey, { open: true, loading: false, error: err.message || 'Diff unavailable' })
+    }
+    const freshJob = jobs.find((j) => j.id === jobId)
+    if (freshJob && currentDetails) renderDetailsPane(freshJob, currentDetails, { force: true })
+    return
+  }
+  if (e.target.closest('[data-open-details-tab]')) {
+    setWsTab('details')
+    return
+  }
+  const refreshProvEl = e.target.closest('[data-refresh-providers]')
+  if (refreshProvEl && useApi) {
+    refreshProvEl.disabled = true
+    refreshProvEl.textContent = 'Probing…'
+    try {
+      const pres = await fetch(apiUrl('/api/providers?refresh=1'), { cache: 'no-store' })
+      if (pres.ok) {
+        const pdata = await pres.json()
+        availableProviders = Array.isArray(pdata.providers) ? pdata.providers : []
+        providersMeta = { available_count: pdata.available_count ?? null, probed: Boolean(pdata.probed) }
+        const freshJob = jobs.find((j) => j.id === openJobId)
+        if (freshJob && currentDetails) renderDetailsPane(freshJob, currentDetails, { force: true })
+      }
+    } catch {}
+    return
+  }
+  const stopJobEl = e.target.closest('[data-stop-job]')
+  if (stopJobEl && useApi) {
+    const jobId = stopJobEl.dataset.stopJob || openJobId
+    stopJobEl.disabled = true
+    stopJobEl.textContent = 'Stopping…'
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      const res = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/stop`), { method: 'POST' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (st) { st.style.display = ''; st.textContent = 'Stopped — task is now on hold.' }
+      await poll()
+    } catch (err) {
+      stopJobEl.disabled = false
+      stopJobEl.textContent = '■ Stop & Hold now'
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Stop failed' }
+    }
+    return
+  }
+  const resumeEl = e.target.closest('[data-resume-job]')
+  if (resumeEl && useApi) {
+    const jobId = resumeEl.dataset.resumeJob || openJobId
+    const provider = $(`resume-prov-${jobId}`)?.value || 'auto'
+    const model = $(`resume-model-${jobId}`)?.value || 'auto'
+    const effort = $(`resume-effort-${jobId}`)?.value || 'auto'
+    const steerInput = document.querySelector(`[data-resume-steer-input="${CSS.escape(jobId)}"]`)
+    const text = (steerInput?.value || draftResumeSteer.get(jobId) || '').trim()
+    resumeEl.disabled = true
+    const st = $(`hold-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'resume', provider, model, effort, ...(text ? { text } : {}) }])
+      draftResumeSteer.delete(jobId)
+      if (steerInput) steerInput.value = ''
+      if (st) {
+        const label = [provider !== 'auto' ? provider : '', model !== 'auto' ? model : '', effort !== 'auto' ? effort : ''].filter(Boolean).join(' / ')
+        st.style.display = ''
+        st.textContent = `Resuming${label ? ` with ${label}` : ''}…`
+      }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      resumeEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Resume failed' }
+    }
+    return
+  }
+  const holdEl = e.target.closest('[data-hold-job]')
+  if (holdEl && useApi) {
+    const jobId = holdEl.dataset.holdJob || openJobId
+    holdEl.disabled = true
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'hold', reason: 'manual', text: 'Paused from dashboard until resumed.' }])
+      if (st) { st.style.display = ''; st.textContent = 'Putting task on hold…' }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      holdEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Hold failed' }
+    }
+    return
+  }
+  const switchProvEl = e.target.closest('[data-switch-provider-job]')
+  if (switchProvEl && useApi) {
+    const jobId = switchProvEl.dataset.switchProviderJob || openJobId
+    const provider = $(`switch-prov-${jobId}`)?.value || 'auto'
+    const model = $(`switch-model-${jobId}`)?.value || 'auto'
+    const effort = $(`switch-effort-${jobId}`)?.value || 'auto'
+    switchProvEl.disabled = true
+    const st = $(`ctrl-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: 'switch-provider', provider, model, effort }])
+      const label = [provider, model !== 'auto' ? model : '', effort !== 'auto' ? effort : ''].filter(Boolean).join(' · ')
+      if (st) { st.style.display = ''; st.textContent = `Override set: ${label}` }
+      setTimeout(() => { switchProvEl.disabled = false; poll() }, 600)
+    } catch (err) {
+      switchProvEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Switch failed' }
+    }
+    return
+  }
+  const humanActionEl = e.target.closest('[data-human-action]')
+  if (humanActionEl && useApi) {
+    const action = humanActionEl.dataset.humanAction
+    const jobId = humanActionEl.dataset.jobId || openJobId
+    if (!jobId) return
+    humanActionEl.disabled = true
+    const st = $(`ha-status-${jobId}`)
+    try {
+      await postEvents(jobId, [{ type: action }])
+      if (st) {
+        st.style.display = ''
+        st.textContent = action === 'resume-gate'
+          ? 'Queued: continuing to Gate → Review…'
+          : 'Queued: opening PR…'
+      }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      humanActionEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Action failed' }
+    }
+    return
+  }
+  const bcSendEl = e.target.closest('[data-branch-chat-send]')
+  if (bcSendEl && useApi) {
+    const jobId = bcSendEl.dataset.branchChatSend || openJobId
+    const input = document.querySelector(`[data-branch-chat-input="${CSS.escape(jobId)}"]`)
+    await sendBranchChatQuestion(jobId, input?.value || draftBranchChat.get(jobId) || '')
+    return
+  }
+  const bcQuickEl = e.target.closest('[data-branch-chat-quick]')
+  if (bcQuickEl && useApi) {
+    await sendBranchChatQuestion(bcQuickEl.dataset.branchChatQuick || openJobId, bcQuickEl.dataset.q || '')
+    return
+  }
+  const useBranchReplyEl = e.target.closest('[data-use-branch-reply]')
+  if (useBranchReplyEl) {
+    const jobId = useBranchReplyEl.dataset.useBranchReply || openJobId
+    const idx = Number(useBranchReplyEl.dataset.replyIdx)
+    const msg = (branchChatByJob.get(jobId)?.messages || [])[idx]
+    if (msg?.text) {
+      draftHumanFeedback.set(jobId, msg.text)
+      const fbInput = document.querySelector(`[data-human-feedback-input="${CSS.escape(jobId)}"]`)
+      if (fbInput) {
+        fbInput.value = msg.text
+        fbInput.focus()
+        fbInput.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }
+    return
+  }
+  const humanFbEl = e.target.closest('[data-human-feedback]')
+  if (humanFbEl && useApi) {
+    const jobId = humanFbEl.dataset.humanFeedback || openJobId
+    const input = document.querySelector(`[data-human-feedback-input="${CSS.escape(jobId)}"]`)
+    const text = (input?.value || draftHumanFeedback.get(jobId) || '').trim()
+    const st = $(`ha-status-${jobId}`)
+    if (!text) {
+      if (input) input.focus()
+      return
+    }
+    humanFbEl.disabled = true
+    try {
+      await postEvents(jobId, [{ type: 'feedback', text }])
+      draftHumanFeedback.delete(jobId)
+      if (input) input.value = ''
+      if (st) { st.style.display = ''; st.textContent = 'Feedback sent — resuming Build…' }
+      setTimeout(() => poll(), 600)
+    } catch (err) {
+      humanFbEl.disabled = false
+      if (st) { st.style.display = ''; st.style.color = 'var(--human)'; st.textContent = err.message || 'Send failed' }
+    }
     return
   }
   const drawerReportEl = e.target.closest('[data-drawer-report]')
@@ -3302,18 +4318,52 @@ function markdown(src) {
 }
 
 applyTheme(themeMode)
+applyTermTheme(termTheme)
 setMainTab(mainTab)
 setSideTab(sideTab)
-$('term-out')?.addEventListener('scroll', () => {
-  const out = $('term-out')
-  if (!out) return
-  termAutoScroll = (out.scrollHeight - out.scrollTop - out.clientHeight) < 32
-  const jump = $('btn-term-jump')
-  if (jump) jump.style.display = termAutoScroll ? 'none' : ''
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest('[data-term-theme-select]')
+  if (sel) { applyTermTheme(sel.value); return }
+  const provSel = e.target.closest('[data-prov-group]')
+  if (provSel) {
+    const prefix = provSel.dataset.provGroup
+    const jobId = provSel.dataset.provJob
+    const chosenProv = provSel.value
+    const provs = availableProviders.length
+      ? availableProviders
+      : [
+          { name: 'claude', supports_effort: true, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] },
+          { name: 'codex', supports_effort: true, models: ['default', 'gpt-5.4', 'gpt-5.4-mini'] },
+          { name: 'gemini', supports_effort: false, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+        ]
+    const p = provs.find((x) => x.name === chosenProv) || null
+    const modelSel = $(`${prefix}-model-${jobId}`)
+    if (modelSel) {
+      const models = p ? (p.models || []) : []
+      modelSel.disabled = chosenProv === 'auto'
+      modelSel.innerHTML = [
+        '<option value="auto" selected>Model: Auto</option>',
+        ...models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`),
+      ].join('')
+    }
+    const effortSel = $(`${prefix}-effort-${jobId}`)
+    if (effortSel) {
+      const supp = chosenProv === 'auto' || p?.supports_effort !== false
+      effortSel.disabled = !supp
+      if (!supp) effortSel.value = 'auto'
+      const firstOpt = effortSel.querySelector('option[value="auto"]')
+      if (firstOpt) firstOpt.textContent = supp ? 'Effort: Auto' : 'Effort: n/a'
+    }
+  }
 })
+delibTerm.bindScroll()
+drawerTerm.bindScroll()
 setInterval(() => {
   if (mainTab === 'deliberation' && sideTab === 'terminal' && selectedDelibJobId) {
-    pollTerminal(selectedDelibJobId)
+    delibTerm.poll(selectedDelibJobId)
+  }
+  if (openJobId && wsTab === 'terminal') {
+    drawerTerm.poll(openJobId)
   }
 }, 800)
 poll()

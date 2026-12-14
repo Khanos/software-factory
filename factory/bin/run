@@ -114,28 +114,39 @@ export function isPidAlive(pid) {
 export function isWatcherLive(jobsDir = JOBS, { heartbeatTtlMs = 15000 } = {}) {
   const pidPath = path.join(jobsDir, ".watch.pid");
   const hbPath = path.join(jobsDir, ".watch-heartbeat");
-  let pid = null;
   if (fs.existsSync(pidPath)) {
     try {
       const parsed = Number(fs.readFileSync(pidPath, "utf-8").trim());
-      if (isPidAlive(parsed)) pid = parsed;
+      if (isPidAlive(parsed)) return { live: true, pid: parsed };
     } catch {}
   }
-  let hbFresh = false;
   if (fs.existsSync(hbPath)) {
     try {
-      hbFresh = Date.now() - fs.statSync(hbPath).mtimeMs < heartbeatTtlMs;
+      if (Date.now() - fs.statSync(hbPath).mtimeMs < heartbeatTtlMs) {
+        return { live: true, pid: null };
+      }
     } catch {}
   }
-  if (pid && hbFresh) return { live: true, pid };
-  if (pid) {
-    try {
-      const pidAge = Date.now() - fs.statSync(pidPath).mtimeMs;
-      if (pidAge < 10000) return { live: true, pid };
-    } catch {}
-  }
-  if (hbFresh) return { live: true, pid: null };
   return { live: false, pid: null };
+}
+
+export function startWatchHeartbeat(jobsDir = JOBS, { intervalMs = 5000 } = {}) {
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const hbPath = path.join(jobsDir, ".watch-heartbeat");
+  const beat = () => {
+    try {
+      fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
+    } catch {}
+  };
+  beat();
+  const timer = setInterval(beat, intervalMs);
+  return {
+    path: hbPath,
+    beat,
+    stop: () => {
+      clearInterval(timer);
+    },
+  };
 }
 
 export function ensureWatcherRunning(
@@ -149,6 +160,10 @@ export function ensureWatcherRunning(
   const logPath = path.join(jobsDir, "watcher.log");
   const pidPath = path.join(jobsDir, ".watch.pid");
   const hbPath = path.join(jobsDir, ".watch-heartbeat");
+
+  const recheck = isWatcherLive(jobsDir);
+  if (recheck.live) return { started: false, live: true, pid: recheck.pid };
+
   const outFd = fs.openSync(logPath, "a");
   const args = [runBin, "run", "--watch"];
   if (profile) args.push("--profile", profile);
@@ -192,9 +207,40 @@ function localActiveJobs(jobFilter = null) {
   return out;
 }
 
+function acquireJobLock(folder) {
+  const lockPath = path.join(folder, ".job.lock");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, "wx");
+      fs.writeSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      return () => {
+        try {
+          if (fs.existsSync(lockPath) && fs.readFileSync(lockPath, "utf-8").trim() === String(process.pid)) {
+            fs.unlinkSync(lockPath);
+          }
+        } catch {}
+      };
+    } catch (err) {
+      if (err?.code !== "EEXIST") return null;
+      try {
+        const holder = Number(fs.readFileSync(lockPath, "utf-8").trim());
+        if (holder && holder !== process.pid && isPidAlive(holder)) return null;
+        fs.unlinkSync(lockPath);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 async function runJob(jobId, availability, profile, unhealthy) {
   const folder = path.join(JOBS, jobId);
-  while (true) {
+  const releaseLock = acquireJobLock(folder);
+  if (!releaseLock) return;
+  try {
+    while (true) {
     const job = loadJob(jobId);
     const stage = job.stage;
     if (stage === "intake") {
@@ -292,12 +338,27 @@ async function runJob(jobId, availability, profile, unhealthy) {
       }
     } else if (stage === "review") {
       const rd = path.join(folder, `round-${job.round}`);
+      fs.mkdirSync(rd, { recursive: true });
+      const prevRd = job.round > 1 ? path.join(folder, `round-${job.round - 1}`) : null;
+      const isHighStakes = job.ceremony?.level === "high_stakes";
       const reviewers = Object.keys(job.agents?.reviewers || {});
       for (const r of reviewers) {
         const rp = path.join(rd, `review-${r}.md`);
-        if (!fs.existsSync(rp)) {
-          atomicWriteText(rp, await runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
+        if (fs.existsSync(rp)) continue;
+        // Carry forward PASS verdicts from the prior round to avoid redundant token spend
+        // (always re-run security reviewer in high_stakes ceremony).
+        const prevPath = prevRd ? path.join(prevRd, `review-${r}.md`) : null;
+        if (prevPath && fs.existsSync(prevPath) && !(isHighStakes && r === "security")) {
+          const prevFirst = fs.readFileSync(prevPath, "utf-8").split("\n")[0]?.trim() || "";
+          if (prevFirst === "VERDICT: PASS") {
+            atomicWriteText(
+              rp,
+              `VERDICT: PASS\n\n## Summary\n- Carried forward from round ${job.round - 1} (no findings in prior round).\n\n## Findings\nNone.\n`,
+            );
+            continue;
+          }
         }
+        atomicWriteText(rp, await runStage(job, folder, `reviewer-${r}`, `review-${r}.md`, availability, profile, unhealthy));
       }
       const refreshed = loadJob(jobId);
       const anyChanges = Object.values(refreshed.reviews || {}).includes("CHANGES");
@@ -316,6 +377,23 @@ async function runJob(jobId, availability, profile, unhealthy) {
     } else {
       return;
     }
+  }
+  } catch (err) {
+    if (err && err.errorClass === "user_stopped") {
+      console.log(`${jobId}: stopped by user (on-hold)`);
+      return;
+    }
+    if (err && (err.errorClass === "provider_quota" || err.errorClass === "provider_rate_limit")) {
+      const holdArgs = ["job", "hold", jobId, "--reason", err.errorClass];
+      if (err.provider) holdArgs.push("--provider", err.provider);
+      if (err.retryHint) holdArgs.push("--retry-hint", err.retryHint);
+      factory(...holdArgs, { stdin: err.message || "Provider usage/rate limit reached." });
+      console.log(`${jobId}: on-hold (${err.errorClass}${err.provider ? `, ${err.provider}` : ""}${err.retryHint ? `, ${err.retryHint}` : ""})`);
+      return;
+    }
+    throw err;
+  } finally {
+    releaseLock();
   }
 }
 
@@ -385,17 +463,21 @@ async function runQueue(jobFilter, profile, { asyncVisual = false } = {}) {
     .filter(([, info]) => info.available)
     .map(([name, info]) => `${name}(${info.models.length})`)
     .join(", ");
-  if (!availSummary) throw new FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect");
+  const active = localActiveJobs(jobFilter);
+  if (!availSummary) {
+    if (!active.length && !hasPendingEvents(JOBS)) return 0;
+    throw new FactoryError("no configured providers are available; run `factory/bin/run probe` to inspect");
+  }
   console.log(`factory: providers available: ${availSummary} [profile=${profile}]`);
 
   const unhealthy = new Set();
   await drainAllEvents(availability, profile, unhealthy, { asyncVisual });
-  const active = localActiveJobs(jobFilter);
-  for (const job of active) {
+  const activeAfterDrain = localActiveJobs(jobFilter);
+  for (const job of activeAfterDrain) {
     if (job.target_repos?.length) ensureReposContext(job.target_repos, JOBS, CONFIG, { factoryHome: REPO });
     await runJob(job.id, availability, profile, unhealthy);
   }
-  if (active.length) process.stdout.write(factory("job", "summary", ...active.map((j) => j.id)).stdout);
+  if (activeAfterDrain.length) process.stdout.write(factory("job", "summary", ...activeAfterDrain.map((j) => j.id)).stdout);
   return 0;
 }
 
@@ -482,12 +564,22 @@ async function main(argv) {
         process.stdout.write(JSON.stringify({ type: "watcher", ...res }) + "\n");
         return 0;
       }
-      const hbPath = path.join(JOBS, ".watch-heartbeat");
       const pidPath = path.join(JOBS, ".watch.pid");
       fs.mkdirSync(JOBS, { recursive: true });
+      if (fs.existsSync(pidPath)) {
+        try {
+          const existingPid = Number(fs.readFileSync(pidPath, "utf-8").trim());
+          if (existingPid !== process.pid && isPidAlive(existingPid)) {
+            process.stderr.write(`watcher already running (pid ${existingPid})\n`);
+            return 0;
+          }
+        } catch {}
+      }
       fs.writeFileSync(pidPath, `${process.pid}\n`, "utf-8");
+      const heartbeat = startWatchHeartbeat(JOBS, { intervalMs: 5000 });
       const stop = () => {
-        try { fs.unlinkSync(hbPath); } catch {}
+        heartbeat.stop();
+        try { fs.unlinkSync(heartbeat.path); } catch {}
         try {
           if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, "utf-8").trim() === String(process.pid)) {
             fs.unlinkSync(pidPath);
@@ -497,12 +589,18 @@ async function main(argv) {
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
-      await runOnce(true);
-      while (true) {
-        fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
-        if (hasPendingRequests(JOBS) || hasPendingEvents(JOBS) || localActiveJobs(pos[0] || null).length) {
+      const safeRunOnce = async () => {
+        try {
           await runOnce(true);
+        } catch (err) {
+          process.stderr.write(`factory watch error: ${err?.message || err}\n`);
+        }
+      };
+      await safeRunOnce();
+      while (true) {
+        heartbeat.beat();
+        if (hasPendingRequests(JOBS) || hasPendingEvents(JOBS) || localActiveJobs(pos[0] || null).length) {
+          await safeRunOnce();
         }
         await new Promise((r) => setTimeout(r, 2000));
       }

@@ -88,22 +88,122 @@ function parseJsonlSlice(text, dropFirstPartial = false) {
   return entries;
 }
 
-export function computeActiveRuns(entries) {
+function parseProviderParts(ev) {
+  const raw = String(ev?.provider || "");
+  let providerName = ev?.provider_name || "";
+  let model = ev?.model || "";
+  if (!providerName && raw) {
+    const slash = raw.indexOf("/");
+    if (slash > 0) {
+      providerName = raw.slice(0, slash);
+      if (!model) model = raw.slice(slash + 1);
+    } else {
+      providerName = raw;
+    }
+  }
+  return { provider_name: providerName, model };
+}
+
+export function analyzeActivity(entries) {
   const open = new Map();
+  const byRun = new Map();
+  let lastRun = null;
+  let lastLine = "";
+  let lastTs = "";
+
   for (const ev of entries) {
-    if (!ev || !ev.run) continue;
+    if (!ev) continue;
+    if (ev.ts) lastTs = ev.ts;
+    if (ev.type === "line" && typeof ev.text === "string" && ev.text.trim()) {
+      lastLine = ev.text.trim();
+      if (ev.run && byRun.has(ev.run)) {
+        const rec = byRun.get(ev.run);
+        rec.last_line = lastLine;
+        rec.last_ts = ev.ts || rec.last_ts;
+      }
+      continue;
+    }
+    if (!ev.run) continue;
     if (ev.type === "start") {
-      open.set(ev.run, { run: ev.run, role: ev.role || "agent", provider: ev.provider || "", pid: ev.pid || null, ts: ev.ts || "" });
+      const { provider_name, model } = parseProviderParts(ev);
+      const info = {
+        run: ev.run,
+        role: ev.role || "agent",
+        provider: ev.provider || "",
+        provider_name,
+        model,
+        effort: ev.effort || "",
+        effort_applied: ev.effort_applied || ev.effort || "",
+        cwd: ev.cwd || "",
+        cmd: ev.cmd || "",
+        pid: ev.pid || null,
+        pgid: ev.pgid || null,
+        ts: ev.ts || "",
+        last_line: "",
+        last_ts: ev.ts || "",
+        active: true,
+        exit_code: null,
+        duration_ms: null,
+      };
+      open.set(ev.run, info);
+      byRun.set(ev.run, info);
+      lastRun = info;
     } else if (ev.type === "end") {
+      const rec = byRun.get(ev.run);
+      if (rec) {
+        rec.active = false;
+        rec.exit_code = ev.exit_code ?? null;
+        rec.duration_ms = ev.duration_ms ?? null;
+        rec.end_ts = ev.ts || "";
+      }
       open.delete(ev.run);
     }
   }
+
   const live = [];
   for (const info of open.values()) {
-    if (info.pid && !isPidAlive(info.pid)) continue;
+    if (info.pid && !isPidAlive(info.pid)) {
+      info.active = false;
+      continue;
+    }
     live.push(info);
   }
-  return live;
+  const latestRun = live.length ? live[live.length - 1] : lastRun;
+  return { active_runs: live, latest_run: latestRun, last_line: lastLine, last_ts: lastTs };
+}
+
+export function computeActiveRuns(entries) {
+  return analyzeActivity(entries).active_runs;
+}
+
+export function readActivitySummary(jobDir, { tailBytes = 32768 } = {}) {
+  const filePath = activityPath(jobDir);
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!stat.size) return { active: false, active_runs: [], latest_run: null, last_line: "", last_ts: "", size: 0 };
+  const start = Math.max(0, stat.size - Math.max(1024, Number(tailBytes) || 32768));
+  const fd = fs.openSync(filePath, "r");
+  let entries = [];
+  try {
+    const buf = Buffer.alloc(stat.size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    entries = parseJsonlSlice(buf.toString("utf-8"), start > 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const summary = analyzeActivity(entries);
+  return {
+    active: summary.active_runs.length > 0,
+    active_runs: summary.active_runs,
+    latest_run: summary.latest_run,
+    last_line: summary.last_line,
+    last_ts: summary.last_ts,
+    size: stat.size,
+  };
 }
 
 export function readActivityChunk(jobDir, { offset = null, tailBytes = 65536 } = {}) {
@@ -112,7 +212,7 @@ export function readActivityChunk(jobDir, { offset = null, tailBytes = 65536 } =
   try {
     stat = fs.statSync(filePath);
   } catch {
-    return { offset: 0, size: 0, reset: false, active_runs: [], entries: [] };
+    return { offset: 0, size: 0, reset: false, active_runs: [], latest_run: null, last_line: "", last_ts: "", entries: [] };
   }
   const size = stat.size;
   let reset = false;
@@ -145,7 +245,7 @@ export function readActivityChunk(jobDir, { offset = null, tailBytes = 65536 } =
     }
   }
 
-  // Compute active_runs from the recent tail (up to 64 KB) so incremental polls still know live status
+  // Compute active_runs & latest_run from the recent tail (up to 64 KB) so incremental polls still know live status
   let activeEntries = entries;
   if (readStart > 0 && size > 0) {
     const tailStart = Math.max(0, size - 65536);
@@ -159,11 +259,15 @@ export function readActivityChunk(jobDir, { offset = null, tailBytes = 65536 } =
     }
   }
 
+  const analysis = analyzeActivity(activeEntries);
   return {
     offset: size,
     size,
     reset,
-    active_runs: computeActiveRuns(activeEntries),
+    active_runs: analysis.active_runs,
+    latest_run: analysis.latest_run,
+    last_line: analysis.last_line,
+    last_ts: analysis.last_ts,
     entries,
   };
 }

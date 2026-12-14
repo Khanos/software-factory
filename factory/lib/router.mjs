@@ -46,7 +46,17 @@ export function resolveStage(
   config,
   availability,
   role,
-  { complexity = null, risk = null, roundNum = 1, profile = "balanced", unhealthy = null, minTier = null } = {},
+  {
+    complexity = null,
+    risk = null,
+    roundNum = 1,
+    profile = "balanced",
+    unhealthy = null,
+    minTier = null,
+    preferredProvider = null,
+    preferredModel = null,
+    preferredEffort = null,
+  } = {},
 ) {
   if (!["balanced", "fast", "quality"].includes(profile)) {
     throw new RoutingError(`unknown routing profile ${JSON.stringify(profile)}`);
@@ -85,7 +95,7 @@ export function resolveStage(
 
   let escalated = false;
   if (role === "builder" && roundNum > 1) {
-    const [newTier, newEffort] = stepUp(tier, effort, roundNum - 1);
+    const [newTier, newEffort] = stepUp(tier, effort, Math.min(2, roundNum - 1));
     escalated = newTier !== tier || newEffort !== effort;
     tier = newTier;
     effort = newEffort;
@@ -93,11 +103,45 @@ export function resolveStage(
   if (minTier && TIER_ORDER.includes(minTier) && TIER_ORDER.indexOf(tier) < TIER_ORDER.indexOf(minTier)) {
     tier = minTier;
   }
+  if (preferredEffort && EFFORT_ORDER.includes(preferredEffort)) {
+    effort = preferredEffort;
+  }
 
   const unhealthySet = unhealthy || new Set();
   const tiersCfg = config?.tiers || {};
   const seen = new Set();
   const candidates = [];
+
+  if (preferredProvider && preferredModel) {
+    const key = `${preferredProvider}::${preferredModel}`;
+    if (!seen.has(key) && isAvailable(availability, preferredProvider, preferredModel, unhealthySet)) {
+      seen.add(key);
+      candidates.push({ provider: preferredProvider, model: preferredModel, effort, tier });
+    }
+  }
+
+  if (preferredProvider) {
+    for (const candidateTier of fallbackTierOrder(tier)) {
+      for (const item of tiersCfg[candidateTier] || []) {
+        if (item.provider !== preferredProvider) continue;
+        const key = `${item.provider}::${item.model}`;
+        if (!seen.has(key) && isAvailable(availability, item.provider, item.model, unhealthySet)) {
+          seen.add(key);
+          candidates.push({ provider: item.provider, model: item.model, effort, tier: candidateTier });
+        }
+      }
+    }
+    const pinfo = availability?.providers?.[preferredProvider];
+    if (pinfo?.available && Array.isArray(pinfo.models)) {
+      for (const model of pinfo.models) {
+        const key = `${preferredProvider}::${model}`;
+        if (!seen.has(key) && isAvailable(availability, preferredProvider, model, unhealthySet)) {
+          seen.add(key);
+          candidates.push({ provider: preferredProvider, model, effort, tier });
+        }
+      }
+    }
+  }
 
   for (const ov of rule.override || []) {
     const key = `${ov.provider}::${ov.model}`;

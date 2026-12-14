@@ -7,10 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readActivityChunk } from "../lib/activity.mjs";
+import { appendActivity, readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
 import { jobWorktreePath, resolveFactoryHome, resolveJobsDir } from "../lib/paths.mjs";
+import { probeProviders } from "../lib/probe.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const FACTORY_HOME = resolveFactoryHome();
@@ -103,6 +104,168 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function extractMarkdownSection(filePath, headingRe) {
+  if (!fs.existsSync(filePath)) return "";
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8").replace(/\r/g, "");
+    const lines = raw.split("\n");
+    let inSection = false;
+    const out = [];
+    for (const line of lines) {
+      if (/^##\s+/.test(line)) {
+        if (inSection) break;
+        if (headingRe.test(line)) inSection = true;
+        continue;
+      }
+      if (inSection && line.trim()) out.push(line.trim());
+    }
+    return out.join(" ").trim();
+  } catch {
+    return "";
+  }
+}
+
+function extractNeedsHumanReason(jobDir, job) {
+  if (!job || job.stage !== "needs-human") return null;
+  const buildPath = path.join(jobDir, "build.md");
+  if (fs.existsSync(buildPath)) {
+    const raw = fs.readFileSync(buildPath, "utf-8").replace(/\r/g, "");
+    if (/^STATUS:\s*BLOCKED\b/m.test(raw)) {
+      const blocked = extractMarkdownSection(buildPath, /^##\s+Blocked\b/i)
+        || extractMarkdownSection(buildPath, /^##\s+Summary\b/i)
+        || "Builder reported STATUS: BLOCKED.";
+      return { kind: "blocked", label: "Builder blocked", report_path: "build.md", summary: blocked.slice(0, 600) };
+    }
+  }
+  const decisionPath = path.join(jobDir, "decision.md");
+  if (fs.existsSync(decisionPath)) {
+    const raw = fs.readFileSync(decisionPath, "utf-8").replace(/\r/g, "");
+    if (/^ESCALATE\b/m.test(raw)) {
+      const text = extractMarkdownSection(decisionPath, /^##\s+(Escalate|Issues|Summary)\b/i)
+        || "Approver escalated this job for human review.";
+      return { kind: "escalated", label: "Approver escalated", report_path: "decision.md", summary: text.slice(0, 600) };
+    }
+  }
+  const round = Number(job.round || 0);
+  if (round > 0) {
+    const checksRel = `round-${round}/checks.md`;
+    const checksPath = path.join(jobDir, checksRel);
+    if (fs.existsSync(checksPath)) {
+      const raw = fs.readFileSync(checksPath, "utf-8").replace(/\r/g, "");
+      if (/^GATE:\s*FAIL\b/m.test(raw)) {
+        const text = extractMarkdownSection(checksPath, /^##\s+Summary\b/i) || "Gate checks failed.";
+        return { kind: "gate_failed", label: `Gate failed (round ${round})`, report_path: checksRel, summary: text.slice(0, 600) };
+      }
+    }
+    const roundDir = path.join(jobDir, `round-${round}`);
+    if (fs.existsSync(roundDir)) {
+      const changeReports = [];
+      for (const name of fs.readdirSync(roundDir).sort()) {
+        if (!/^review-.*\.md$/.test(name)) continue;
+        const full = path.join(roundDir, name);
+        const raw = fs.readFileSync(full, "utf-8").replace(/\r/g, "");
+        if (/^VERDICT:\s*CHANGES\b/m.test(raw)) {
+          const rName = name.replace(/^review-|\.md$/g, "");
+          const bullets = extractSummaryBullets(full);
+          changeReports.push({ name: rName, rel: `round-${round}/${name}`, bullet: bullets[0] || "Requested changes." });
+        }
+      }
+      if (changeReports.length) {
+        const summary = changeReports.map((c) => `${c.name}: ${c.bullet}`).join(" · ");
+        return {
+          kind: "review_changes",
+          label: `Reviewers requested changes (round ${round}/${job.round_limit || round})`,
+          report_path: changeReports[0].rel,
+          summary: summary.slice(0, 600),
+        };
+      }
+    }
+  }
+  return { kind: "human", label: "Needs human review", report_path: fs.existsSync(buildPath) ? "build.md" : null, summary: "Review the reports and choose how to proceed." };
+}
+
+function collectFileDiff(repoPath, baseBranch, headRef, relFile) {
+  if (!repoPath || !fs.existsSync(repoPath) || !relFile || relFile.includes("\0") || relFile.startsWith("/") || relFile.split(/[\\/]/).includes("..")) {
+    return null;
+  }
+  const baseCandidates = [`origin/${baseBranch}`, baseBranch];
+  for (const base of baseCandidates) {
+    const res = spawnSync("git", ["diff", "--no-color", `${base}...${headRef}`, "--", relFile], {
+      cwd: repoPath,
+      encoding: "utf-8",
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    if (res.status === 0) {
+      const text = res.stdout || "";
+      return text.length > 65536 ? `${text.slice(0, 65536)}\n… (diff truncated at 64 KB)` : text;
+    }
+  }
+  return null;
+}
+
+function collectDescendantPids(rootPid) {
+  const out = new Set();
+  const queue = [Number(rootPid)];
+  while (queue.length) {
+    const parent = queue.shift();
+    if (!Number.isInteger(parent) || parent <= 0) continue;
+    const res = spawnSync("pgrep", ["-P", String(parent)], { encoding: "utf-8" });
+    if (res.status !== 0 || !res.stdout) continue;
+    for (const line of res.stdout.split("\n")) {
+      const child = Number(line.trim());
+      if (Number.isInteger(child) && child > 0 && child !== process.pid && !out.has(child)) {
+        out.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return [...out];
+}
+
+function killProcessTree(pid, pgid = null) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0 || numPid === process.pid) return [];
+  const targets = collectDescendantPids(numPid);
+  targets.push(numPid);
+  const groupTarget = process.platform !== "win32" && Number.isInteger(Number(pgid)) && Number(pgid) > 0 && Number(pgid) !== process.pid
+    ? Number(pgid)
+    : null;
+
+  const sendSig = (sig) => {
+    if (groupTarget) {
+      try { process.kill(-groupTarget, sig); } catch {}
+    }
+    for (const t of targets) {
+      try { process.kill(t, sig); } catch {}
+    }
+  };
+
+  sendSig("SIGTERM");
+  const timer = setTimeout(() => sendSig("SIGKILL"), 1500);
+  if (typeof timer.unref === "function") timer.unref();
+  return targets;
+}
+
+function stopActiveRunsForJob(dir, reasonText = "Stopped by user from dashboard.") {
+  const act = readActivitySummary(dir);
+  const killed = [];
+  for (const r of act?.active_runs || []) {
+    const pid = Number(r.pid);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    const pids = killProcessTree(pid, r.pgid || null);
+    for (const p of pids) if (!killed.includes(p)) killed.push(p);
+    appendActivity(dir, {
+      run: r.run,
+      role: r.role || "agent",
+      provider: r.provider || "",
+      stream: "stderr",
+      type: "line",
+      text: reasonText,
+    });
+  }
+  return { act, killed };
+}
+
 function listJobs(jobsDir) {
   if (!fs.existsSync(jobsDir)) return [];
   const jobs = [];
@@ -126,6 +289,8 @@ function listJobs(jobsDir) {
       visual_drawing: Boolean(grill?.visual?.drawing),
     };
     job.reports = listReports(dir);
+    job.live_activity = readActivitySummary(dir);
+    job.needs_human_reason = extractNeedsHumanReason(dir, job);
     jobs.push(job);
   }
   return jobs;
@@ -408,6 +573,11 @@ function buildJobDetails(jobDir, job) {
     stage: job.stage,
     round: job.round || 0,
     ceremony: job.ceremony || null,
+    hold: job.hold || null,
+    provider_override: job.provider_override || null,
+    model_override: job.model_override || null,
+    effort_override: job.effort_override || null,
+    needs_human_reason: extractNeedsHumanReason(jobDir, job),
     reviews: job.reviews || {},
     phases: Array.isArray(job.phases) ? job.phases : [],
     current_phase: job.current_phase || null,
@@ -453,6 +623,39 @@ function startServer(opts) {
 
     if (req.method === "GET" && pathname === "/api/jobs") {
       return sendJson(res, 200, listJobs(opts.jobsDir));
+    }
+
+    if (req.method === "GET" && pathname === "/api/providers") {
+      const cfg = readJsonSafe(path.join(FACTORY_HOME, "factory", "config.json"), {});
+      const cachePath = path.join(opts.jobsDir, ".probe-cache.json");
+      let cache = readJsonSafe(cachePath, null);
+      if (parsed.searchParams.get("refresh") === "1") {
+        try {
+          cache = await probeProviders(cfg, { cachePath, forceRefresh: true });
+        } catch {}
+      }
+      const probed = cache?.providers || {};
+      const providers = Object.entries(cfg.providers || {})
+        .filter(([, pcfg]) => pcfg?.enabled !== false)
+        .map(([name, pcfg]) => {
+          const p = probed[name] || null;
+          const configuredModels = Array.isArray(pcfg?.models) ? pcfg.models : [];
+          const liveModels = p && Array.isArray(p.models) && p.models.length ? p.models : configuredModels;
+          const rawReason = p?.reason || p?.error || null;
+          const shortReason = rawReason ? String(rawReason).split(":")[0].trim() : null;
+          return {
+            name,
+            kind: pcfg?.kind || "",
+            available: p ? Boolean(p.available) : null,
+            supports_effort: Boolean(pcfg?.supports_effort),
+            models: liveModels,
+            configured_models: configuredModels,
+            reason: shortReason,
+            error: rawReason,
+          };
+        });
+      const availableCount = providers.filter((p) => p.available === true).length;
+      return sendJson(res, 200, { providers, available_count: availableCount, probed: Boolean(cache), effort_levels: ["low", "medium", "high"] });
     }
 
     if (req.method === "GET" && pathname === "/api/listener") {
@@ -579,6 +782,81 @@ function startServer(opts) {
       return sendJson(res, 200, buildJobDetails(dir, job));
     }
 
+    if (req.method === "GET" && sub === "chat") {
+      const chat = readJsonSafe(path.join(dir, "review-chat.json"), { messages: [] });
+      return sendJson(res, 200, { messages: Array.isArray(chat.messages) ? chat.messages : [] });
+    }
+
+    if (req.method === "POST" && sub === "chat") {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch (err) {
+        return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
+      }
+      const question = typeof (body?.question ?? body?.text) === "string" ? String(body.question ?? body.text).trim() : "";
+      if (!question) return sendJson(res, 400, { error: "question is required" });
+      const chatPath = path.join(dir, "review-chat.json");
+      const chat = readJsonSafe(chatPath, { messages: [] });
+      chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
+      const now = new Date().toISOString();
+      const lastMsg = chat.messages[chat.messages.length - 1];
+      if (!(lastMsg && lastMsg.who === "user" && lastMsg.text === question)) {
+        chat.messages.push({ who: "user", text: question, at: now });
+        fs.writeFileSync(chatPath, JSON.stringify(chat, null, 2) + "\n", "utf-8");
+      }
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      const cardContext = {
+        id: "branch-review",
+        title: `Read-only branch investigation (${job.title || jobId})`,
+        body: "You are answering a read-only question about the current job's worktree, build.md, git diff, and latest review reports. Do NOT edit files or run full test suites. Inspect the code and answer directly with exact file paths/lines.",
+        options: [],
+      };
+      const history = chat.messages.slice(-10);
+      const timeoutMs = Number(process.env.FACTORY_ASK_TIMEOUT_MS || 120000);
+      try {
+        const reply = await runExploreThreadAsync({
+          factoryHome: FACTORY_HOME,
+          jobsDir: opts.jobsDir,
+          jobDir: dir,
+          cardId: "branch-review",
+          question,
+          cardContext,
+          history,
+          timeoutMs,
+        });
+        const fresh = readJsonSafe(chatPath, { messages: [] });
+        fresh.messages = Array.isArray(fresh.messages) ? fresh.messages : [];
+        fresh.messages.push({ who: "agent", text: reply, at: new Date().toISOString() });
+        fs.writeFileSync(chatPath, JSON.stringify(fresh, null, 2) + "\n", "utf-8");
+        return sendJson(res, 200, { ok: true, question, reply, messages: fresh.messages });
+      } catch (err) {
+        const status = err?.code === "TIMEOUT" ? 504 : 502;
+        return sendJson(res, status, { ok: false, error: err.message || "explore failed", question });
+      }
+    }
+
+    if (req.method === "GET" && sub === "diff") {
+      const file = (parsed.searchParams.get("file") || "").trim();
+      const repoName = (parsed.searchParams.get("repo") || "").trim();
+      if (!file || file.includes("\0") || path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
+        return sendJson(res, 400, { error: "invalid file path" });
+      }
+      const job = readJsonSafe(path.join(dir, "job.json"), {});
+      const rawRepos = Array.isArray(job.target_repos) && job.target_repos.length
+        ? job.target_repos
+        : [{ name: job.worktree ? path.basename(job.worktree) : path.basename(FACTORY_HOME), path: FACTORY_HOME, base_branch: "main" }];
+      const target = (repoName && rawRepos.find((r) => r.name === repoName)) || rawRepos[0];
+      const wtCandidate = jobWorktreePath(dir, target.name);
+      const activeWt = fs.existsSync(wtCandidate) ? wtCandidate : (job.worktree && fs.existsSync(job.worktree) ? job.worktree : null);
+      const baseBranch = target.base_branch || "main";
+      const diff = activeWt
+        ? collectFileDiff(activeWt, baseBranch, "HEAD", file)
+        : (job.branch && target.path ? collectFileDiff(target.path, baseBranch, job.branch, file) : null);
+      if (diff === null) return sendJson(res, 404, { error: "diff unavailable" });
+      return sendJson(res, 200, { file, repo: target.name, diff });
+    }
+
     if (req.method === "GET" && sub === "terminal") {
       const offsetParam = parsed.searchParams.get("offset");
       const tailParam = parsed.searchParams.get("tail");
@@ -674,6 +952,32 @@ function startServer(opts) {
       }
     }
 
+    if (req.method === "POST" && sub === "stop") {
+      const jobFile = path.join(dir, "job.json");
+      const job = readJsonSafe(jobFile, null);
+      if (!job) return sendJson(res, 404, { error: "job not found" });
+      if (["pr-ready", "merged", "rejected"].includes(job.stage)) {
+        return sendJson(res, 409, { error: `job is already in terminal stage ${job.stage}` });
+      }
+      const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      const resumeStage = job.stage === "on-hold" ? (job.hold?.resume_stage || "build") : job.stage;
+      try {
+        fs.writeFileSync(path.join(dir, ".stop-requested"), JSON.stringify({ at: now, reason: "user_stopped" }) + "\n", "utf-8");
+      } catch {}
+      const { act, killed } = stopActiveRunsForJob(dir, "Stopped by user from dashboard.");
+      job.hold = {
+        reason: "user_stopped",
+        provider: act?.latest_run?.provider_name || null,
+        retry_hint: null,
+        message: "Stopped by user. Add steering instructions, switch provider/model, continue to gate, or reject.",
+        resume_stage: resumeStage,
+        at: now,
+      };
+      job.stage = "on-hold";
+      fs.writeFileSync(jobFile, JSON.stringify(job, null, 2) + "\n", "utf-8");
+      return sendJson(res, 200, { ok: true, stage: "on-hold", resume_stage: resumeStage, killed_pids: killed });
+    }
+
     if (req.method === "POST" && sub === "events") {
       let body;
       try {
@@ -683,6 +987,13 @@ function startServer(opts) {
       }
       if (!body || !Array.isArray(body.actions) || body.actions.length === 0) {
         return sendJson(res, 400, { error: "actions must be a non-empty array" });
+      }
+      if (body.actions.some((a) => a && a.type === "hold")) {
+        const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        try {
+          fs.writeFileSync(path.join(dir, ".stop-requested"), JSON.stringify({ at: now, reason: "hold" }) + "\n", "utf-8");
+        } catch {}
+        stopActiveRunsForJob(dir, "Paused by user (Put on hold).");
       }
       const eventsPath = path.join(dir, "events.jsonl");
       const seq = nextEventSeq(eventsPath);
