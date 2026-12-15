@@ -366,6 +366,10 @@ export function executeStage({
         worktree,
         scratchDir: scratch,
       });
+      const effectiveTarget = invocation.target || target;
+      const effectiveModel = effectiveTarget.model;
+      const effectiveKey = `${target.provider}::${effectiveModel}`;
+      if (circuit.has(effectiveKey)) continue;
       [exitCode, stdout, stderr] = execFn(invocation, prompt);
       parsed = parseInvocationResult(invocation, exitCode, stdout, stderr);
       const durationMs = Date.now() - started;
@@ -379,7 +383,7 @@ export function executeStage({
             role,
             round: job.round || 0,
             provider: target.provider,
-            model: target.model,
+            model: effectiveModel,
             effort: target.effort,
             effort_applied: invocation.effort_applied,
             tier: target.tier,
@@ -392,12 +396,12 @@ export function executeStage({
           });
           throw err;
         }
-        const cost = estimateCostUsd(config, target.model, parsed.usage);
+        const cost = estimateCostUsd(config, effectiveModel, parsed.usage);
         appendRoutingEvent(jobDir, {
           role,
           round: job.round || 0,
           provider: target.provider,
-          model: target.model,
+          model: effectiveModel,
           effort: target.effort,
           effort_applied: invocation.effort_applied,
           tier: target.tier,
@@ -409,15 +413,15 @@ export function executeStage({
           cost_usd: cost,
           escalated: plan.escalated,
         });
-        if (logFn) logFn(`${job.id}: ${role} -> ${target.provider}/${target.model} (${target.tier}/${target.effort})`);
-        return [validated, target];
+        if (logFn) logFn(`${job.id}: ${role} -> ${target.provider}/${effectiveModel} (${effectiveTarget.tier}/${effectiveTarget.effort})`);
+        return [validated, effectiveTarget];
       }
 
       if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
         try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
         if (access === "workspace-write") {
           const snap = preserveWorktreeWip(worktree, jobDir, job, "user_stopped", gitFn);
-          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${effectiveModel}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
         }
         const stopErr = new FactoryError(`${role} stopped by user`);
         stopErr.errorClass = "user_stopped";
@@ -425,13 +429,13 @@ export function executeStage({
       }
 
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });
-      lastError = `${target.provider}/${target.model} (${errorClass}): ${parsed.error_detail}`;
-      lastErrMeta = { errorClass, provider: target.provider, model: target.model, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
+      lastError = `${target.provider}/${effectiveModel} (${errorClass}): ${parsed.error_detail}`;
+      lastErrMeta = { errorClass, provider: target.provider, model: effectiveModel, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
       appendRoutingEvent(jobDir, {
         role,
         round: job.round || 0,
         provider: target.provider,
-        model: target.model,
+        model: effectiveModel,
         effort: target.effort,
         effort_applied: invocation.effort_applied,
         tier: target.tier,
@@ -446,10 +450,11 @@ export function executeStage({
 
       if (access === "workspace-write") {
         const snap = preserveWorktreeWip(worktree, jobDir, job, errorClass, gitFn);
-        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${effectiveModel}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
       }
       if (!isProviderErr) throw new FactoryError(lastError);
       circuit.add(`${target.provider}::${target.model}`);
+      if (effectiveModel !== target.model) circuit.add(effectiveKey);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -515,7 +520,6 @@ export async function executeStageAsync({
     const started = Date.now();
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `factory-${target.provider}-`));
     const runId = makeRunId(role);
-    const providerLabel = `${target.provider}/${target.model}`;
     let exitCode = 1;
     let stdout = "";
     let stderr = "";
@@ -526,6 +530,11 @@ export async function executeStageAsync({
         worktree,
         scratchDir: scratch,
       });
+      const effectiveTarget = invocation.target || target;
+      const effectiveModel = effectiveTarget.model;
+      const effectiveKey = `${target.provider}::${effectiveModel}`;
+      if (circuit.has(effectiveKey)) continue;
+      const providerLabel = `${target.provider}/${effectiveModel}`;
       let startedLogged = false;
       const logStart = (pid, pgid = null) => {
         if (startedLogged) return;
@@ -535,14 +544,14 @@ export async function executeStageAsync({
           role,
           provider: providerLabel,
           provider_name: target.provider,
-          model: target.model,
+          model: effectiveModel,
           effort: target.effort || "",
           effort_applied: invocation.effort_applied || target.effort || "",
           cwd: invocation.cwd || worktree || "",
           pid: pid || process.pid,
           pgid: pgid || (process.platform !== "win32" && pid ? pid : null),
           type: "start",
-          cmd: invocation.argv.slice(0, 6).join(" "),
+          cmd: invocation.argv.slice(0, 8).join(" "),
         });
       };
       [exitCode, stdout, stderr] = await execStreamFn(invocation, prompt, {
@@ -574,7 +583,7 @@ export async function executeStageAsync({
             role,
             round: job.round || 0,
             provider: target.provider,
-            model: target.model,
+            model: effectiveModel,
             effort: target.effort,
             effort_applied: invocation.effort_applied,
             tier: target.tier,
@@ -587,12 +596,12 @@ export async function executeStageAsync({
           });
           throw err;
         }
-        const cost = estimateCostUsd(config, target.model, parsed.usage);
+        const cost = estimateCostUsd(config, effectiveModel, parsed.usage);
         appendRoutingEvent(jobDir, {
           role,
           round: job.round || 0,
           provider: target.provider,
-          model: target.model,
+          model: effectiveModel,
           effort: target.effort,
           effort_applied: invocation.effort_applied,
           tier: target.tier,
@@ -604,15 +613,15 @@ export async function executeStageAsync({
           cost_usd: cost,
           escalated: plan.escalated,
         });
-        if (logFn) logFn(`${job.id}: ${role} -> ${target.provider}/${target.model} (${target.tier}/${target.effort})`);
-        return [validated, target];
+        if (logFn) logFn(`${job.id}: ${role} -> ${target.provider}/${effectiveModel} (${effectiveTarget.tier}/${effectiveTarget.effort})`);
+        return [validated, effectiveTarget];
       }
 
       if (fs.existsSync(path.join(jobDir, ".stop-requested"))) {
         try { fs.rmSync(path.join(jobDir, ".stop-requested"), { force: true }); } catch {}
         if (access === "workspace-write") {
           const snap = preserveWorktreeWip(worktree, jobDir, job, "user_stopped", gitFn);
-          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+          if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: providerLabel, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
         }
         const stopErr = new FactoryError(`${role} stopped by user`);
         stopErr.errorClass = "user_stopped";
@@ -620,13 +629,13 @@ export async function executeStageAsync({
       }
 
       const [errorClass, isProviderErr] = classifyError(exitCode, stdout, stderr, { detail: parsed.error_detail });
-      lastError = `${target.provider}/${target.model} (${errorClass}): ${parsed.error_detail}`;
-      lastErrMeta = { errorClass, provider: target.provider, model: target.model, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
+      lastError = `${target.provider}/${effectiveModel} (${errorClass}): ${parsed.error_detail}`;
+      lastErrMeta = { errorClass, provider: target.provider, model: effectiveModel, retryHint: extractRetryHint(`${parsed.error_detail}\n${stderr}\n${stdout}`) };
       appendRoutingEvent(jobDir, {
         role,
         round: job.round || 0,
         provider: target.provider,
-        model: target.model,
+        model: effectiveModel,
         effort: target.effort,
         effort_applied: invocation.effort_applied,
         tier: target.tier,
@@ -641,10 +650,11 @@ export async function executeStageAsync({
 
       if (access === "workspace-write") {
         const snap = preserveWorktreeWip(worktree, jobDir, job, errorClass, gitFn);
-        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: `${target.provider}/${target.model}`, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
+        if (snap) appendActivity(jobDir, { run: makeRunId(role), role, provider: providerLabel, stream: "stdout", type: "line", text: `Saved WIP snapshot: ${snap}` });
       }
       if (!isProviderErr) throw new FactoryError(lastError);
       circuit.add(`${target.provider}::${target.model}`);
+      if (effectiveModel !== target.model) circuit.add(effectiveKey);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }

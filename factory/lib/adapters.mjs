@@ -61,7 +61,7 @@ export function buildInvocation(providerCfg, target, { access, worktree, scratch
   if (kind === "agy-cli") {
     const argv = [binary, "--output-format", "stream-json"];
     if (access === "workspace-write") argv.push("--mode", "auto", "--dangerously-skip-permissions");
-    else argv.push("--mode", "plan");
+    else argv.push("--mode", "plan", "--dangerously-skip-permissions");
     let chosenModel = target.model;
     let agyEffortApplied = effortApplied;
     const suffixMatch = chosenModel && chosenModel !== "default"
@@ -114,6 +114,13 @@ function extractCodexEvents(stdout) {
   return events;
 }
 
+function emptyOutputError(providerLabel, stderr, usage) {
+  const errTail = String(stderr || "").trim();
+  const base = `empty ${providerLabel} output`;
+  const detail = errTail ? `${base}: ${errTail.slice(-500)}` : base;
+  return { ok: false, report: null, usage, error_detail: detail };
+}
+
 export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
   if (invocation.kind === "codex-cli" || invocation.kind === "openai-compat") {
     const events = extractCodexEvents(stdout);
@@ -159,7 +166,7 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
         }
       }
     }
-    if (!report) return { ok: false, report: null, usage, error_detail: "empty codex output" };
+    if (!report) return emptyOutputError("codex", stderr, usage);
     return { ok: true, report, usage, error_detail: "" };
   }
 
@@ -209,7 +216,7 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
         report = (stdout || "").trim() || null;
       }
     }
-    if (!report) return { ok: false, report: null, usage, error_detail: "empty claude output" };
+    if (!report) return emptyOutputError("claude", stderr, usage);
     return { ok: true, report, usage, error_detail: "" };
   }
 
@@ -239,7 +246,7 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
     } catch {
       report = (stdout || "").trim() || null;
     }
-    if (!report) return { ok: false, report: null, usage, error_detail: "empty gemini output" };
+    if (!report) return emptyOutputError("gemini", stderr, usage);
     return { ok: true, report, usage, error_detail: "" };
   }
 
@@ -272,7 +279,7 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
       return { ok: false, report: null, usage, error_detail: resultObj?.error || stderr.trim() || stdout.trim() || `exit ${exitCode}` };
     }
     const report = String(resultObj?.response || deltas.join("") || "").trim();
-    if (!report) return { ok: false, report: null, usage, error_detail: "empty agy output" };
+    if (!report) return emptyOutputError("agy", stderr, usage);
     return { ok: true, report, usage, error_detail: "" };
   }
 
@@ -281,12 +288,14 @@ export function parseInvocationResult(invocation, exitCode, stdout, stderr) {
 
 const ERROR_PATTERNS = [
   ["provider_rate_limit", /\b429\b|rate[\s_-]*limit|too many requests|resource[\s_-]*exhausted/i],
-  ["provider_quota", /insufficient[\s_-]*quota|quota[\s_-]*exceeded|usage[\s_-]*limit|hit your[\w\s]*limit|purchase more credits|billing|credit balance/i],
+  ["provider_quota", /insufficient[\s_-]*quota|quota[\s_-]*exceeded|quota[\s_-]*reached|usage[\s_-]*limit|hit your[\w\s]*limit|purchase more credits|billing|credit balance/i],
   ["provider_auth_deprecated", /no longer supported|please migrate to|GOOGLE_CLOUD_PROJECT/i],
-  ["provider_model_unsupported", /not supported when using codex|model.*not supported|unsupported model|model_not_found|does not exist/i],
+  ["provider_model_unsupported", /not supported when using codex|model.*not supported|unsupported model|model_not_found|model[^.\n]*does not exist/i],
   ["provider_auth", /\b401\b|\b403\b|unauthorized|invalid[\s_-]*api[\s_-]*key|not logged in|authentication failed/i],
   ["provider_timeout", /timed[\s_-]*out|timeout|deadline[\s_-]*exceeded/i],
   ["provider_outage", /\b50[0234]\b|overloaded|service unavailable|connection refused|econnrefused|network error/i],
+  ["provider_permission_denied", /no output produced.*permission|headless mode cannot prompt|permission.*auto-denied|auto-denied.*permission/i],
+  ["provider_empty_output", /\bempty (?:agy|codex|claude|gemini) output\b/i],
 ];
 
 export function extractRetryHint(text) {
@@ -298,9 +307,15 @@ export function extractRetryHint(text) {
 export function classifyError(exitCode, stdout, stderr, { detail = "", invalidReport = false } = {}) {
   if (invalidReport) return ["task_invalid_report", false];
   if (exitCode === 124) return ["provider_timeout", true];
-  const haystack = [detail, stderr, stdout].filter(Boolean).join("\n");
+  const primary = [detail, stderr].filter(Boolean).join("\n");
   for (const [label, pattern] of ERROR_PATTERNS) {
-    if (pattern.test(haystack)) return [label, true];
+    if (pattern.test(primary)) return [label, true];
+  }
+  const outText = String(stdout || "");
+  if (outText) {
+    for (const [label, pattern] of ERROR_PATTERNS) {
+      if (pattern.test(outText)) return [label, true];
+    }
   }
   if (exitCode !== 0) return ["provider_cli_crash", true];
   return ["task_error", false];

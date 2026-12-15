@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { ensureRepoContext, ensureReposContext } from "../factory/lib/context.mjs";
 import { extractArtifactBlock, extractDecisionsBlock, stripDecisionsBlock } from "../factory/lib/decisions.mjs";
+import { readRoutingEvents } from "../factory/lib/logging.mjs";
 import { buildStagePrompt, executeStage, executeStageAsync, FactoryError, validateReport } from "../factory/lib/orchestrator.mjs";
 import { appendUniqueLessons, applyRetroOutputs, shouldRunRetro } from "../factory/lib/retro.mjs";
 import { resolveStage } from "../factory/lib/router.mjs";
@@ -289,4 +290,102 @@ test("schema and skill symlink exist and are valid", () => {
   const agentSkill = path.join(REPO, ".agents", "skills", "factory", "SKILL.md");
   assert.equal(fs.lstatSync(claudeSkill).isSymbolicLink(), true);
   assert.equal(fs.realpathSync(claudeSkill), fs.realpathSync(agentSkill));
+});
+
+test("orchestrator: executeStageAsync falls back on empty agy permission error, records adapted model, and deduplicates circuit", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "002-agy-fallback");
+    const targetRepo = path.join(tmp, "app");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.mkdirSync(targetRepo, { recursive: true });
+
+    const job = {
+      id: "002-agy-fallback",
+      issue: null,
+      pr: null,
+      branch: "factory/002-agy-fallback",
+      worktree: null,
+      target_repos: [{ name: "app", path: targetRepo, base_branch: "main" }],
+      round: 0,
+      intake: {},
+    };
+    const availability = {
+      providers: {
+        antigravity: { available: true, models: ["gemini-4-neon-medium", "gemini-4-neon-high"] },
+        codex: { available: true, models: ["default"] },
+      },
+    };
+    const customConfig = {
+      ...CONFIG,
+      tiers: {
+        ...CONFIG.tiers,
+        standard: [
+          { provider: "antigravity", model: "gemini-4-neon-medium" },
+          { provider: "antigravity", model: "gemini-4-neon-high" },
+          { provider: "codex", model: "default" },
+        ],
+      },
+      stage_routing: {
+        ...CONFIG.stage_routing,
+        intake: { tier: "standard", effort: "low" },
+      },
+    };
+
+    const invoked = [];
+    const [report, selected] = await executeStageAsync({
+      repo: REPO,
+      config: customConfig,
+      availability,
+      job,
+      jobDir,
+      role: "intake",
+      outputFile: "intake.md",
+      execStreamFn: async (invocation) => {
+        invoked.push(`${invocation.target.provider}/${invocation.target.model}`);
+        if (invocation.target.provider === "antigravity") {
+          return [
+            0,
+            JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "" } }) + "\n",
+            "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.",
+          ];
+        }
+        return [
+          0,
+          JSON.stringify({
+            type: "item.completed",
+            item: {
+              type: "agent_message",
+              text: "DECISION: ACCEPT\nCOMPLEXITY: low\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- Accepted.\n",
+            },
+          }) + "\n",
+          "",
+        ];
+      },
+    });
+
+    assert.ok(report.startsWith("DECISION: ACCEPT"));
+    assert.equal(selected.provider, "codex");
+    assert.equal(selected.model, "default");
+    // gemini-4-neon-high with effort=low adapts to gemini-4-neon-low, which is already circuited after gemini-4-neon-medium adapted to it
+    assert.deepEqual(invoked, ["antigravity/gemini-4-neon-low", "codex/default"]);
+
+    const routing = readRoutingEvents(jobDir);
+    assert.equal(routing.length, 2);
+    assert.equal(routing[0].model, "gemini-4-neon-low");
+    assert.equal(routing[0].error_class, "provider_permission_denied");
+    assert.equal(routing[0].action, "fallback");
+    assert.equal(routing[0].circuit_open, true);
+    assert.equal(routing[1].provider, "codex");
+    assert.equal(routing[1].action, "fallback");
+
+    const activityLines = fs
+      .readFileSync(path.join(jobDir, "activity.jsonl"), "utf-8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const startEvt = activityLines.find((e) => e.type === "start" && e.provider.startsWith("antigravity/"));
+    assert.equal(startEvt.model, "gemini-4-neon-low");
+    assert.equal(startEvt.provider, "antigravity/gemini-4-neon-low");
+  });
 });

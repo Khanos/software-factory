@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ensureWatcherRunning, isWatcherLive, startWatchHeartbeat } from "../factory/bin/run";
+import { computeFactoryFingerprint, ensureWatcherRunning, isWatcherLive, startWatchHeartbeat } from "../factory/bin/run";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RUN_BIN = path.join(REPO, "factory", "bin", "run");
@@ -112,6 +112,48 @@ test("startWatchHeartbeat keeps .watch-heartbeat fresh while async work is runni
       assert.ok(Date.now() - updated < 15_000);
     } finally {
       hb.stop();
+    }
+  });
+});
+
+test("computeFactoryFingerprint tracks changes and ensureWatcherRunning replaces stale watcher", () => {
+  withTempDir((tmp) => {
+    const factoryDir = path.join(tmp, "factory");
+    const jobsDir = path.join(tmp, "jobs");
+    fs.mkdirSync(path.join(factoryDir, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(factoryDir, "lib"), { recursive: true });
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.writeFileSync(path.join(factoryDir, "config.json"), '{"v":1}\n', "utf-8");
+    fs.writeFileSync(path.join(factoryDir, "bin", "run"), "// run v1\n", "utf-8");
+    fs.writeFileSync(path.join(factoryDir, "lib", "adapters.mjs"), "export const v = 1;\n", "utf-8");
+
+    const fp1 = computeFactoryFingerprint(factoryDir);
+    fs.writeFileSync(path.join(factoryDir, "lib", "adapters.mjs"), "export const v = 22;\n", "utf-8");
+    const fp2 = computeFactoryFingerprint(factoryDir);
+    assert.notEqual(fp1, fp2);
+
+    const fakeRun = path.join(tmp, "fake-run.mjs");
+    fs.writeFileSync(fakeRun, "setInterval(() => {}, 1000);\n", "utf-8");
+
+    const oldChild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    let newPid = null;
+    try {
+      fs.writeFileSync(path.join(jobsDir, ".watch.pid"), `${oldChild.pid}\n`, "utf-8");
+      fs.writeFileSync(path.join(jobsDir, ".watch.version"), `${fp1}\n`, "utf-8");
+
+      const res = ensureWatcherRunning(jobsDir, { runBin: fakeRun, factoryDir });
+      newPid = res.pid;
+      assert.equal(res.started, true);
+      assert.equal(res.restarted, true);
+      assert.equal(res.replaced_pid, oldChild.pid);
+      assert.notEqual(newPid, oldChild.pid);
+      assert.equal(fs.readFileSync(path.join(jobsDir, ".watch.pid"), "utf-8").trim(), String(newPid));
+      assert.equal(fs.readFileSync(path.join(jobsDir, ".watch.version"), "utf-8").trim(), fp2);
+    } finally {
+      try { process.kill(oldChild.pid, "SIGKILL"); } catch {}
+      if (newPid) {
+        try { process.kill(newPid, "SIGTERM"); } catch {}
+      }
     }
   });
 });

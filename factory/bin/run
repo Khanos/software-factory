@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -149,21 +150,103 @@ export function startWatchHeartbeat(jobsDir = JOBS, { intervalMs = 5000 } = {}) 
   };
 }
 
+function watchedFactoryFiles(factoryDir = FACTORY) {
+  const files = [];
+  for (const rel of ["config.json", path.join("bin", "run")]) {
+    const full = path.join(factoryDir, rel);
+    if (fs.existsSync(full)) files.push([rel, full]);
+  }
+  const libDir = path.join(factoryDir, "lib");
+  if (fs.existsSync(libDir)) {
+    for (const name of fs.readdirSync(libDir).sort()) {
+      if (name.endsWith(".mjs")) files.push([path.join("lib", name), path.join(libDir, name)]);
+    }
+  }
+  return files;
+}
+
+export function computeFactoryFingerprint(factoryDir = FACTORY) {
+  const hash = crypto.createHash("sha256");
+  for (const [rel, full] of watchedFactoryFiles(factoryDir)) {
+    try {
+      const st = fs.statSync(full);
+      hash.update(`${rel}:${Math.floor(st.mtimeMs)}:${st.size}\n`);
+    } catch {}
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+function latestFactoryMtimeMs(factoryDir = FACTORY) {
+  let maxMs = 0;
+  for (const [, full] of watchedFactoryFiles(factoryDir)) {
+    try {
+      const m = fs.statSync(full).mtimeMs;
+      if (m > maxMs) maxMs = m;
+    } catch {}
+  }
+  return maxMs;
+}
+
+function isWatcherStale(jobsDir, status, factoryDir = FACTORY) {
+  if (!status?.live || !status.pid || status.pid === process.pid) return false;
+  const verPath = path.join(jobsDir, ".watch.version");
+  if (fs.existsSync(verPath)) {
+    try {
+      return fs.readFileSync(verPath, "utf-8").trim() !== computeFactoryFingerprint(factoryDir);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const pidMtime = fs.statSync(path.join(jobsDir, ".watch.pid")).mtimeMs;
+    return pidMtime < latestFactoryMtimeMs(factoryDir);
+  } catch {
+    return false;
+  }
+}
+
 export function ensureWatcherRunning(
   jobsDir = JOBS,
-  { profile = null, port = 5190, dashboard = false, runBin = path.join(BIN, "run") } = {},
+  { profile = null, port = 5190, dashboard = false, runBin = path.join(BIN, "run"), factoryDir = FACTORY } = {},
 ) {
+  const pidPath = path.join(jobsDir, ".watch.pid");
+  const hbPath = path.join(jobsDir, ".watch-heartbeat");
+  const verPath = path.join(jobsDir, ".watch.version");
   const status = isWatcherLive(jobsDir);
-  if (status.live) return { started: false, live: true, pid: status.pid };
+  let restarted = false;
+  let replacedPid = null;
+
+  if (status.live) {
+    if (!isWatcherStale(jobsDir, status, factoryDir)) {
+      return { started: false, live: true, pid: status.pid };
+    }
+    try { process.kill(status.pid, "SIGTERM"); } catch {}
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline && isPidAlive(status.pid)) {
+      Atomics.wait(sleepBuf, 0, 0, 50);
+    }
+    restarted = true;
+    replacedPid = status.pid;
+    try {
+      if (fs.existsSync(pidPath) && Number(fs.readFileSync(pidPath, "utf-8").trim()) === status.pid) {
+        fs.unlinkSync(pidPath);
+      }
+    } catch {}
+    try { fs.unlinkSync(verPath); } catch {}
+  }
 
   fs.mkdirSync(jobsDir, { recursive: true });
   const logPath = path.join(jobsDir, "watcher.log");
-  const pidPath = path.join(jobsDir, ".watch.pid");
-  const hbPath = path.join(jobsDir, ".watch-heartbeat");
 
-  const recheck = isWatcherLive(jobsDir);
-  if (recheck.live) return { started: false, live: true, pid: recheck.pid };
+  if (!restarted) {
+    const recheck = isWatcherLive(jobsDir);
+    if (recheck.live && !isWatcherStale(jobsDir, recheck, factoryDir)) {
+      return { started: false, live: true, pid: recheck.pid };
+    }
+  }
 
+  const fingerprint = computeFactoryFingerprint(factoryDir);
   const outFd = fs.openSync(logPath, "a");
   const args = [runBin, "run", "--watch"];
   if (profile) args.push("--profile", profile);
@@ -177,8 +260,15 @@ export function ensureWatcherRunning(
     });
     fs.writeFileSync(pidPath, `${child.pid}\n`, "utf-8");
     fs.writeFileSync(hbPath, String(Date.now()), "utf-8");
+    fs.writeFileSync(verPath, `${fingerprint}\n`, "utf-8");
     child.unref();
-    return { started: true, live: true, pid: child.pid, log: logPath };
+    return {
+      started: true,
+      live: true,
+      pid: child.pid,
+      log: logPath,
+      ...(restarted ? { restarted: true, replaced_pid: replacedPid } : {}),
+    };
   } finally {
     try { fs.closeSync(outFd); } catch {}
   }
@@ -429,6 +519,9 @@ async function drainAllEvents(availability, profile, unhealthy, { asyncVisual = 
 }
 
 async function startTask({ title, text, repoArgs, profile, ceremony = null, openBrowserFlag = true, port = 5190 }) {
+  if (isWatcherLive(JOBS).live) {
+    ensureWatcherRunning(JOBS, { profile, port });
+  }
   const createArgs = ["job", "create-task"];
   if (title) createArgs.push("--title", title);
   if (ceremony) {
@@ -565,6 +658,8 @@ async function main(argv) {
         return 0;
       }
       const pidPath = path.join(JOBS, ".watch.pid");
+      const verPath = path.join(JOBS, ".watch.version");
+      const bootFingerprint = computeFactoryFingerprint(FACTORY);
       fs.mkdirSync(JOBS, { recursive: true });
       if (fs.existsSync(pidPath)) {
         try {
@@ -576,6 +671,7 @@ async function main(argv) {
         } catch {}
       }
       fs.writeFileSync(pidPath, `${process.pid}\n`, "utf-8");
+      fs.writeFileSync(verPath, `${bootFingerprint}\n`, "utf-8");
       const heartbeat = startWatchHeartbeat(JOBS, { intervalMs: 5000 });
       const stop = () => {
         heartbeat.stop();
@@ -583,6 +679,7 @@ async function main(argv) {
         try {
           if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, "utf-8").trim() === String(process.pid)) {
             fs.unlinkSync(pidPath);
+            try { fs.unlinkSync(verPath); } catch {}
           }
         } catch {}
         process.exit(0);
@@ -599,6 +696,19 @@ async function main(argv) {
       await safeRunOnce();
       while (true) {
         heartbeat.beat();
+        if (computeFactoryFingerprint(FACTORY) !== bootFingerprint) {
+          console.log("factory watch: code/config updated on disk; restarting watcher...");
+          heartbeat.stop();
+          try { fs.unlinkSync(heartbeat.path); } catch {}
+          try {
+            if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, "utf-8").trim() === String(process.pid)) {
+              fs.unlinkSync(pidPath);
+            }
+          } catch {}
+          try { fs.unlinkSync(verPath); } catch {}
+          ensureWatcherRunning(JOBS, { profile, port: Number(flags.port || 5190), dashboard: Boolean(flags.dashboard) });
+          return 0;
+        }
         if (hasPendingRequests(JOBS) || hasPendingEvents(JOBS) || localActiveJobs(pos[0] || null).length) {
           await safeRunOnce();
         }

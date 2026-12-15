@@ -45,6 +45,8 @@ test("adapters: buildInvocation handles all providers and omits --model for defa
     // Conflicting effort override adapts model suffix when target variant exists in config
     const agyAdapted = buildInvocation(CONFIG.providers.antigravity, { provider: "antigravity", model: "gemini-4-neon-high", effort: "low", tier: "frontier" }, { access: "read-only", worktree: tmp, scratchDir: tmp });
     assert.equal(agyAdapted.target.model, "gemini-4-neon-low");
+    assert.ok(agyAdapted.argv.includes("--mode") && agyAdapted.argv.includes("plan"));
+    assert.ok(agyAdapted.argv.includes("--dangerously-skip-permissions"), "read-only agy must pass --dangerously-skip-permissions for headless mode");
     assert.ok(agyAdapted.argv.includes("gemini-4-neon-low"));
     assert.ok(!agyAdapted.argv.includes("--effort"));
     assert.equal(agyAdapted.effort_applied, "low");
@@ -78,6 +80,16 @@ test("adapters: parseInvocationResult parses Claude and Codex outputs and usage"
     assert.equal(aParsed.report, "# AGY\n\n## Summary\n- ok");
     assert.equal(aParsed.usage.input_tokens, 500);
     assert.equal(aParsed.usage.output_tokens, 75);
+
+    const agyPermDenied = parseInvocationResult(
+      agyInv,
+      0,
+      JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "" } }) + "\n",
+      "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.",
+    );
+    assert.equal(agyPermDenied.ok, false);
+    assert.ok(agyPermDenied.error_detail.startsWith("empty agy output: "));
+    assert.ok(agyPermDenied.error_detail.includes("auto-denied"));
   });
 });
 
@@ -93,6 +105,30 @@ test("adapters: classifyError distinguishes provider errors including model_unsu
   assert.deepEqual(
     classifyError(1, "", "This client is no longer supported for Gemini Code Assist for individuals."),
     ["provider_auth_deprecated", true],
+  );
+  assert.deepEqual(
+    classifyError(0, "stream says file does not exist and 429", "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.", { detail: "empty agy output" }),
+    ["provider_permission_denied", true],
+  );
+  assert.deepEqual(
+    classifyError(0, "stream says file does not exist and 429", "", { detail: "empty agy output" }),
+    ["provider_empty_output", true],
+  );
+  assert.deepEqual(
+    classifyError(0, "stream says file does not exist", "", { detail: "empty codex output" }),
+    ["provider_empty_output", true],
+  );
+  assert.deepEqual(
+    classifyError(3, "", "Third-party quota reached. Please switch to Gemini models. Resets in 71h13m26s."),
+    ["provider_quota", true],
+  );
+  assert.deepEqual(
+    classifyError(1, "", "The model 'foo' does not exist"),
+    ["provider_model_unsupported", true],
+  );
+  assert.deepEqual(
+    classifyError(0, "file foo.txt does not exist", "", { detail: "unexpected non-provider failure" }),
+    ["task_error", false],
   );
 });
 
