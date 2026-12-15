@@ -143,6 +143,22 @@ DESIGN.md                     how it works and why
 
 ## Dashboard
 
+After running `factory/bin/install-global`, run `factory` from any directory
+with `~/.local/bin` on your PATH. Open http://127.0.0.1:5190 and choose
+**New analysis** in Deliberation. The launcher starts the dashboard and
+background listener using the shared jobs directory at `$FACTORY_HOME/jobs`.
+Override it with `FACTORY_JOBS_DIR` if needed.
+
+Enter the absolute path of a Git repository or a workspace containing
+repositories. Combine a question, pasted text or links, UTF-8 uploads, a
+workspace file or folder path, and a Jira key or browse URL. Text context
+is limited to 200 KiB and saved in the job queue and job artifacts. Avoid
+secrets. Jira uses the signed-in Atlassian CLI first, then asks the intake
+agent to use its Jira connection or request the ticket text. Other links
+are passed as references. Accepted analysis requests pause for decisions
+even for small tweaks. **Stop server** closes the dashboard only.
+
+
 Start the interactive local dashboard (Node.js stdlib, loopback-only by default; pass `--lan` for tokenized LAN access):
 
 ```bash
@@ -156,7 +172,7 @@ factory/bin/run run --watch --dashboard
 ```
 
 The UI opens in a 2-tab **Grill-First** layout:
-- **Deliberación (default):** inbox for `grill`, `needs-info`, and `needs-human` jobs, `+ Iniciar Grill` (`POST /api/jobs/start`), direct decision cards with keyboard shortcuts (`j`/`k`, `Enter`, `e`, `d`), sticky Send/Finish bar, and a collapsible right panel for **Visual** (`visual.html` in a sandboxed `srcdoc` iframe) and **Docs** (`investigation.md`, `intake.md`, `grill-decisions.md`, `spec.md`, `plan.md`, `adr.md`).
+- **Deliberación (default):** inbox for `grill`, `needs-info`, and `needs-human` jobs, `+ New analysis` (`POST /api/jobs/start`), direct decision cards with keyboard shortcuts (`j`/`k`, `Enter`, `e`, `d`), sticky Send/Finish bar, and a collapsible right panel for **Visual** (`visual.html` in a sandboxed `srcdoc` iframe) and **Docs** (`investigation.md`, `intake.md`, `grill-decisions.md`, `spec.md`, `plan.md`, `adr.md`).
 - **Monitorización:** the 8-column Kanban board (`Intake`, `Grill`, `Spec`, `Build`, `Review`, `Approve`, `Needs human`, `Done`), `routing.jsonl` timeline, and full Markdown report viewer. To preview the example jobs, copy `examples/jobs/` to `factory/jobs/` first.
 
 Cost is an API-equivalent estimate. The factory reads Claude Code transcripts

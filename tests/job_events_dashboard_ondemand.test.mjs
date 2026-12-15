@@ -265,7 +265,7 @@ test("dashboard HTTP server: jobs, CSP visual, traversal block, drafts, heartbea
       const htmlResp = await fetch(`${base}/`);
       const html = await htmlResp.text();
       assert.equal(htmlResp.status, 200);
-      assert.ok(html.includes("Deliberation") && html.includes("Monitoring") && html.includes("+ Start Grill"));
+      assert.ok(html.includes("Deliberation") && html.includes("Monitoring") && html.includes("+ New analysis"));
       assert.ok(html.includes("g-opt-custom") && html.includes("g-opt-custom.editing") && html.includes("crumb-status") && html.includes("data-clear-free") && html.includes("jobRef("));
       assert.ok(html.includes("g-why-inline") && html.includes("data-copy-watch") && html.includes("badge-visual") && html.includes("badge-docs") && html.includes("footer-right"));
       assert.ok(html.includes("data-quick-ask") && html.includes("data-use-reply-q") && html.includes("g-scope") && html.includes("g-explore-inline") && html.includes("data-next-open") && html.includes("finish-modal") && html.includes("data-act-preview-ab") && html.includes("data-inbox-filter") && html.includes("listener-pill") && html.includes("data-start-listener"));
@@ -1273,5 +1273,58 @@ test("dashboard async git details cache invalidates on new commit and UI feedbac
     for (const marker of ['id="toast-stack"', 'id="top-progress"', "function showToast(", "function withButtonBusy(", "class=\"skel"]) {
       assert.ok(html.includes(marker), `expected dashboard.html to include ${marker}`);
     }
+  });
+});
+
+test("dashboard shutdown requires explicit POST and exits cleanly", { timeout: 8000 }, async () => {
+  await withTempDir(async (tmp) => {
+    const { proc, ready } = await startDashboard(tmp);
+    try {
+      const url = ready.url + "api/shutdown";
+      const html = await (await fetch(ready.url)).text();
+      assert.match(html, /id="stop-server"/);
+      assert.notEqual((await fetch(url)).status, 200);
+      assert.equal((await fetch(url, { method: "POST" })).status, 403);
+      const headers = { "X-Factory-Action": "shutdown", Origin: "https://example.org" };
+      assert.equal((await fetch(url, { method: "POST", headers })).status, 403);
+      headers.Origin = new URL(url).origin;
+      const exit = new Promise(resolve => proc.once("exit", resolve));
+      assert.deepEqual(await (await fetch(url, { method: "POST", headers })).json(), { ok: true });
+      assert.equal(await exit, 0);
+    } finally {
+      if (proc.exitCode === null) proc.kill();
+    }
+  });
+});
+
+test("global analysis queues workspace, Jira, files and text for a decision pause", async () => {
+  await withTempDir(async tmp => {
+    const repo = path.join(tmp, "my project");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "brief.md"), "Workspace brief");
+    fs.symlinkSync(path.join(tmp, "private"), path.join(repo, "escape"));
+    fs.writeFileSync(path.join(tmp, "private"), "outside");
+    const jobsDir = path.join(tmp, "jobs");
+    const { proc, ready } = await startDashboard(jobsDir, [], { PATH: tmp });
+    try {
+      const send = source => fetch(ready.url + "api/jobs/start", {
+        method: "POST", headers: { "X-Factory-Action": "analysis", "Content-Type": "application/json" },
+        body: JSON.stringify({ analysis: true, workspace: repo, source, body: "Which design?",
+          jira: "TEAM-42", files: [{ name: "notes.txt", text: "Uploaded notes" }], ceremony: "small_tweak" }),
+      });
+      assert.equal((await send("escape")).status, 400);
+      assert.equal((await send("brief.md")).status, 200);
+      const result = drainGlobalRequests(jobsDir, {
+        createIssueFn(title, body, labels, ceremony, repos) {
+          assert.deepEqual(repos, [repo]);
+          assert.equal(title, "Which design?");
+          for (const part of ["Workspace brief", "TEAM-42", "Uploaded notes"]) assert.ok(body.includes(part));
+          const job = createTask(title, body, { repoArgs: repos, ceremony, jobsDir, analysis: true });
+          assert.equal(job.analysis_requested, true);
+          assert.equal(job.target_repos[0].path, repo);
+        },
+      });
+      assert.equal(result.started.length, 1);
+    } finally { proc.kill(); }
   });
 });

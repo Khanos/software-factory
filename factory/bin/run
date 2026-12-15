@@ -346,9 +346,9 @@ async function runJob(jobId, availability, profile, unhealthy) {
         console.log(factory("route", jobId).stdout.trim());
         const refreshed = loadJob(jobId);
         const policy = getCeremonyPolicy(CONFIG, refreshed);
-        const wantsGrill = !policy.legacy
+        const wantsGrill = refreshed.analysis_requested || (!policy.legacy
           ? Boolean(policy.grill)
-          : (refreshed.issue == null || shouldGrill(refreshed, { grillLabel: CONFIG.labels?.grill || "factory:grill" }));
+          : (refreshed.issue == null || shouldGrill(refreshed, { grillLabel: CONFIG.labels?.grill || "factory:grill" })));
         if (!policy.legacy && !wantsGrill && policy.skip_spec) {
           advance(refreshed, "build");
         } else if (wantsGrill) {
@@ -644,8 +644,12 @@ async function main(argv) {
     if (flags.dashboard) await ensureDashboardRunning(Number(flags.port || 5190));
     const runOnce = async (asyncVisual) => {
       const reqRes = drainGlobalRequests(JOBS, {
-        createIssueFn: (title, body, _labels, ceremony) => {
+        createIssueFn: (title, body, _labels, ceremony, repos) => {
           const createArgs = ["job", "create-task", "--title", title];
+          if (repos?.length) {
+            createArgs.push("--analysis");
+            for (const repo of repos) createArgs.push("--repo", repo);
+          }
           if (ceremony) createArgs.push("--ceremony", ceremony);
           factory(...createArgs, { cwd: CALLER_CWD, stdin: body || title });
         },

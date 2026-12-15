@@ -378,7 +378,9 @@
   header { padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); align-items: center; }
   h1 { font-family: var(--serif); font-weight: 500; font-size: 20px; }
   .head-left { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-  .head-right { display: flex; align-items: center; gap: 10px; }
+  #server-stopped { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+  #server-stopped::backdrop { background: rgb(0 0 0 / 55%); }
+  .head-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .main-tabs { display: flex; gap: 6px; }
   .main-tab {
     background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
@@ -447,10 +449,28 @@
   .q-item .mark { font-family: var(--mono); font-size: 11px; color: var(--faint); }
   .q-item .mark.answered { color: var(--pass); } .q-item .mark.staged { color: var(--changes); font-weight: 600; } .q-item .mark.open { color: var(--accent); } .q-item .mark.deferred { color: var(--faint); }
 
-  .start-form { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
-  .start-form textarea {
-    background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
-    color: var(--text); padding: 6px 9px; font: inherit; font-size: 12px; resize: vertical; min-height: 56px;
+  .start-form {
+    margin: auto; width: min(600px, 94vw); max-height: 90dvh; padding: 0;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 16px; box-shadow: 0 24px 80px #0003; overflow: auto;
+  }
+  .start-form::backdrop { background: rgb(16 14 12 / 48%); }
+  .start-fields { display: grid; gap: 16px; padding: 24px; }
+  .start-fields h2 { margin: 0 0 4px; font-size: 21px; }
+  .start-fields small { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .start-fields label { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; }
+  .start-fields .t-in, .start-fields input[type=file] {
+    min-width: 0; width: 100%; background: var(--bg); color: var(--text);
+    padding: 9px 11px; font: inherit; font-weight: 400;
+  }
+  .start-fields textarea { resize: vertical; min-height: 100px; }
+  .start-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .start-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  #start-status { color: var(--human); overflow-wrap: anywhere; }
+  #start-status:empty { display: none; }
+  @media (max-width: 540px) {
+    .start-pair { grid-template-columns: 1fr; }
+    .start-fields { padding: 16px; }
   }
   .center-body { flex: 1; padding: 28px 38px 48px; overflow-y: auto; }
   .g-card { max-width: 680px; }
@@ -1194,9 +1214,60 @@
     <div class="listener-pill" id="listener-pill" style="display:none"></div>
     <button class="btn" id="btn-theme" title="Switch theme: system / light / dark">Theme: system</button>
     <button class="btn" id="btn-sync-gh" title="Sync now">Sync</button>
+    <button type="button" class="btn danger" id="stop-server" style="display:none">Stop server</button>
     <div class="status" id="status">connecting…</div>
   </div>
 </header>
+<dialog id="start-grill-form" class="start-form" aria-labelledby="analysis-heading">
+  <div class="start-fields">
+    <div>
+      <h2 id="analysis-heading">New analysis</h2>
+      <small>Review the decisions before the factory starts building.</small>
+    </div>
+    <label>Repository or workspace
+      <input class="t-in" id="start-workspace" placeholder="~/workspace/my-project" required autofocus>
+    </label>
+    <div class="start-pair">
+      <label>Title
+        <input class="t-in" id="start-title" placeholder="Optional">
+      </label>
+      <label>Ceremony
+        <select class="t-in" id="start-ceremony">
+          <option value="auto">Auto (match stakes)</option>
+          <option value="small_tweak">Small Tweak</option>
+          <option value="small_feature">Small Feature · TDD</option>
+          <option value="big_or_fuzzy">Big / Fuzzy (Phased)</option>
+          <option value="high_stakes">High Stakes</option>
+        </select>
+      </label>
+    </div>
+    <label>Decision context
+      <textarea class="t-in" id="start-body" placeholder="Describe the decision, paste a ticket, or include links…"></textarea>
+    </label>
+    <div class="start-pair">
+      <label>Workspace path
+        <input class="t-in" id="start-source" placeholder="File or directory">
+      </label>
+      <label>Jira ticket
+        <input class="t-in" id="start-jira" placeholder="Key or /browse/ URL">
+      </label>
+    </div>
+    <label>Attach text files
+      <input type="file" id="start-files" multiple>
+      <small>UTF-8 text · 200 KiB total context</small>
+    </label>
+    <div id="start-status" role="alert"></div>
+    <div class="start-actions">
+      <button class="btn" id="btn-cancel-start">Cancel</button>
+      <button class="btn primary" id="btn-submit-start">Start analysis</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="server-stopped" aria-labelledby="stopped-title">
+  <h2 id="stopped-title">Dashboard server stopped</h2>
+  <p>The job listener and running jobs are unaffected.</p>
+  <p>Restart the dashboard with <code>factory/bin/dashboard</code>.</p>
+</dialog>
 <div id="banner"></div>
 
 <section id="view-deliberation" class="delib-shell">
@@ -1209,26 +1280,7 @@
           <button type="button" data-inbox-filter="all">All</button>
         </div>
       </div>
-      <button class="btn primary" id="btn-toggle-start">+ Start Grill</button>
-    </div>
-    <div id="start-grill-form" class="start-form" style="display:none">
-      <input class="t-in" id="start-title" placeholder="New task title…">
-      <textarea id="start-body" placeholder="Context or goal (optional)…"></textarea>
-      <div style="display:flex;align-items:center;gap:8px">
-        <label for="start-ceremony" class="kbd-hint" style="white-space:nowrap">Ceremony:</label>
-        <select class="t-in cer-select" id="start-ceremony">
-          <option value="auto">Auto (match stakes)</option>
-          <option value="small_tweak">Small Tweak</option>
-          <option value="small_feature">Small Feature · TDD</option>
-          <option value="big_or_fuzzy">Big / Fuzzy (Phased)</option>
-          <option value="high_stakes">High Stakes</option>
-        </select>
-      </div>
-      <div class="q-tools">
-        <button class="btn primary" id="btn-submit-start">Create task</button>
-        <button class="btn" id="btn-cancel-start">Cancel</button>
-      </div>
-      <div class="kbd-hint" id="start-status"></div>
+      <button class="btn primary" id="btn-toggle-start">+ New analysis</button>
     </div>
     <div class="inbox-list" id="delib-inbox"></div>
     <div class="q-rail" id="delib-qrail"></div>
@@ -3212,7 +3264,7 @@ async function refreshDeliberation() {
       <div class="inbox-title">${esc(j.title)}</div>
       <div class="inbox-sub" style="display:flex;align-items:center;gap:6px;margin-top:4px">${cerBadge}${subParts ? `<span>${esc(subParts)}</span>` : ''}</div>
     </button>`
-  }).join('') || '<p class="q-body" style="padding:8px">No tasks waiting for deliberation. Use <strong>+ Start Grill</strong> to begin one.</p>'
+  }).join('') || '<p class="q-body" style="padding:8px">No tasks waiting for deliberation. Use <strong>+ New analysis</strong> to begin one.</p>'
 
   const job = inboxJobs.find((j) => j.id === selectedDelibJobId)
   if (!job) {
@@ -3313,11 +3365,14 @@ async function loadJobs() {
   try {
     const res = await fetch(apiUrl('/api/jobs'), { cache: 'no-store' })
     if (res.ok) {
+      const jobs = await res.json()
       useApi = true
-      return await res.json()
+      $('stop-server').style.display = ''
+      return jobs
     }
   } catch {}
   useApi = false
+  $('stop-server').style.display = 'none'
   let listing
   try { listing = await fetchText('jobs/') } catch { return [] }
   const doc = new DOMParser().parseFromString(listing, 'text/html')
@@ -4416,13 +4471,13 @@ document.addEventListener('click', async (e) => {
     return
   }
   if (e.target.closest('#btn-toggle-start')) {
-    const f = $('start-grill-form')
-    f.style.display = f.style.display === 'none' ? 'flex' : 'none'
-    if (f.style.display === 'flex') $('start-title').focus()
+    $('start-status').textContent = ''
+    $('start-grill-form').showModal()
+    $('start-workspace').focus()
     return
   }
   if (e.target.closest('#btn-cancel-start')) {
-    $('start-grill-form').style.display = 'none'
+    $('start-grill-form').close()
     return
   }
   const submitStartBtn = e.target.closest('#btn-submit-start')
@@ -4430,31 +4485,44 @@ document.addEventListener('click', async (e) => {
     const title = $('start-title').value.trim()
     const body = $('start-body').value.trim()
     const ceremony = $('start-ceremony')?.value || 'auto'
-    if (!title) {
-      $('start-title').focus()
-      showToast('Enter a task title first', { tone: 'warn', durationMs: 2200 })
+    const workspace = $('start-workspace').value.trim()
+    const source = $('start-source').value.trim()
+    const jira = $('start-jira').value.trim()
+    if (!workspace) {
+      $('start-workspace').focus()
+      $('start-workspace').reportValidity()
       return
     }
     await withButtonBusy(submitStartBtn, 'Creating…', async () => {
       try {
+        $('start-status').textContent = ''
+        const files = []
+        let size = 0
+        for (const file of $('start-files').files) {
+          size += file.size
+          if (size > 200 * 1024) throw new Error('Attachments exceed 200 KiB')
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+          files.push({ name: file.name, text })
+        }
+        const payload = JSON.stringify({ analysis: true, workspace, title, body, ceremony, source, jira, files })
+        if (new Blob([payload]).size > 256 * 1024) throw new Error('Request too large. Reduce the attached context.')
         const res = await fetch(apiUrl('/api/jobs/start'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, body, ceremony, labels: ['factory', 'factory:grill'] }),
+          headers: { 'Content-Type': 'application/json', 'X-Factory-Action': 'analysis' },
+          body: payload,
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
-        $('start-title').value = ''
+        for (const id of ['start-title', 'start-source', 'start-jira', 'start-files']) $(id).value = ''
         $('start-body').value = ''
         if ($('start-ceremony')) $('start-ceremony').value = 'auto'
-        $('start-status').textContent = 'Task queued (factory:grill).'
-        showToast('Task queued — starting Intake', { tone: 'ok', detail: title })
-        setTimeout(() => { $('start-grill-form').style.display = 'none'; $('start-status').textContent = '' }, 900)
+        $('start-grill-form').close()
+        showToast(listenerActive ? 'Analysis queued' : 'Analysis queued. Start the listener to continue.', { tone: 'ok', detail: title })
         setTimeout(() => poll(), 350)
         await poll()
       } catch (err) {
         $('start-status').textContent = err.message || 'Create failed'
-        showToast('Failed to create task', { tone: 'err', detail: err.message })
+        $('start-status').scrollIntoView({ block: 'nearest' })
       }
     })
     return
@@ -5027,6 +5095,7 @@ document.addEventListener('change', async (e) => {
 })
 
 document.addEventListener('keydown', async (e) => {
+  if ($('start-grill-form').open) return
   if (e.key === 'Escape') {
     if (deleteModalJobId) return closeDeleteModal()
     if (rejectModalJobId) return closeRejectModal()
@@ -5299,7 +5368,7 @@ document.addEventListener('change', (e) => {
 })
 delibTerm.bindScroll()
 drawerTerm.bindScroll()
-setInterval(() => {
+const terminalTimer = setInterval(() => {
   if (mainTab === 'deliberation' && sideTab === 'terminal' && selectedDelibJobId) {
     delibTerm.poll(selectedDelibJobId)
   }
@@ -5308,7 +5377,26 @@ setInterval(() => {
   }
 }, 800)
 poll()
-setInterval(poll, POLL_MS)
+const dashboardTimer = setInterval(poll, POLL_MS)
+$('stop-server').addEventListener('click', async event => {
+  if (!confirm('Stop this dashboard server for all connected tabs? The job listener and running jobs will continue.')) return
+  const button = event.currentTarget
+  button.disabled = true
+  try {
+    const response = await fetch(apiUrl('/api/shutdown'), {
+      method: 'POST', headers: { 'X-Factory-Action': 'shutdown' }
+    })
+    if (!response.ok || !(await response.json()).ok) throw new Error('Shutdown request failed')
+  } catch (err) {
+    button.disabled = false
+    showToast('Could not confirm shutdown', { tone: 'err', detail: err.message })
+    return
+  }
+  clearInterval(terminalTimer)
+  clearInterval(dashboardTimer)
+  $('server-stopped').addEventListener('cancel', e => e.preventDefault())
+  $('server-stopped').showModal()
+})
 </script>
 </body>
 </html>

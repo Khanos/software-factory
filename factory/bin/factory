@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bin="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+export FACTORY_HOME="$(dirname "$(dirname "$bin")")"
+export FACTORY_JOBS_DIR="${FACTORY_JOBS_DIR:-$FACTORY_HOME/jobs}"
+exec "$bin/run" run --watch --detach --dashboard "$@"

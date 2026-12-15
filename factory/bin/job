@@ -313,7 +313,7 @@ export function ensureWorktrees(job, { jobsDir = null, gitFn = null } = {}) {
   }
 }
 
-export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), jobsDir = null, ceremony = null } = {}) {
+export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), jobsDir = null, analysis = false, ceremony = null } = {}) {
   const dir = getJobsDir(jobsDir);
   const cleanTitle = (title || "").trim() || (text.trim().split("\n")[0] || "On-demand task").slice(0, 72);
   fs.mkdirSync(dir, { recursive: true });
@@ -332,6 +332,7 @@ export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), 
   if (ceremony && !ceremonyLevel) die(`invalid ceremony level: ${ceremony}`);
   const job = {
     id: jobId,
+    ...(analysis ? { analysis_requested: true } : {}),
     issue: null,
     title: cleanTitle,
     issue_url: null,
@@ -673,13 +674,15 @@ async function main(argv) {
     if (cmd === "create-task") {
       let title = "";
       let ceremony = null;
+      let analysis = false;
       const repoArgs = [];
       for (let i = 0; i < args.length; i++) {
-        if (args[i] === "--title" && args[i + 1] !== undefined) title = args[++i];
+        if (args[i] === "--analysis") analysis = true;
+        else if (args[i] === "--title" && args[i + 1] !== undefined) title = args[++i];
         else if (args[i] === "--repo" && args[i + 1] !== undefined) repoArgs.push(args[++i]);
         else if (args[i] === "--ceremony" && args[i + 1] !== undefined) ceremony = args[++i];
       }
-      const job = createTask(title, readStdin(), { repoArgs: repoArgs.length ? repoArgs : null, ceremony });
+      const job = createTask(title, readStdin(), { repoArgs: repoArgs.length ? repoArgs : null, analysis, ceremony });
       console.log(job.id);
     } else if (cmd === "advance" && args.length === 2) {
       const job = advanceJob(syncJob(resolveJob(args[0])), args[1]);

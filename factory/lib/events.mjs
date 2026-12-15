@@ -82,7 +82,7 @@ export function drainGlobalRequests(jobsDir, { createIssueFn }) {
       const labels = (req.labels || ["factory", "factory:grill"]).map(String).filter(Boolean);
       const ceremony = req.ceremony ? normalizeCeremonyLevel(req.ceremony) : null;
       if (title) {
-        createIssueFn(title, body, labels, ceremony);
+        createIssueFn(title, body, labels, ceremony, req.repos);
         started.push(title);
         syncRequested = true;
       }

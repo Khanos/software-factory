@@ -42,3 +42,11 @@ done
 
 echo "FACTORY_HOME=$FACTORY_HOME"
 echo "Global install complete. You can now invoke /factory from any project."
+
+mkdir -p "$TARGET_HOME/.local/bin"
+launcher="$TARGET_HOME/.local/bin/factory"
+if [[ ! -e "$launcher" && ! -L "$launcher" ]]; then
+  ln -s "$FACTORY_HOME/factory/bin/factory" "$launcher"
+elif [[ ! "$launcher" -ef "$FACTORY_HOME/factory/bin/factory" ]]; then
+  echo "Existing $launcher left unchanged. Launch with $FACTORY_HOME/factory/bin/factory." >&2
+fi

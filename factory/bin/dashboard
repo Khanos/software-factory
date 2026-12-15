@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { analysisInput } from "../lib/analysis-input.mjs";
 import { appendActivity, readActivityChunk, readActivitySummary } from "../lib/activity.mjs";
 import { normalizeCeremonyLevel } from "../lib/ceremony.mjs";
 import { loadGrillState, saveGrillState } from "../lib/decisions.mjs";
@@ -832,6 +833,18 @@ function startServer(opts) {
       }
     }
 
+    if (req.method === "POST" && pathname === "/api/shutdown") {
+      // Require an explicit dashboard request and reject cross-origin submissions.
+      const origin = req.headers.origin;
+      if (req.headers["x-factory-action"] !== "shutdown" ||
+          (origin && origin !== `http://${req.headers.host}`)) {
+        return sendJson(res, 403, { error: "Invalid shutdown request" });
+      }
+      res.setHeader("Connection", "close");
+      server.close();
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === "GET" && pathname === "/api/listener") {
       let active = false;
       try {
@@ -871,6 +884,21 @@ function startServer(opts) {
       } catch (err) {
         return sendJson(res, 400, { error: `invalid JSON: ${err.message}` });
       }
+      let repos;
+      if (body?.analysis === true) {
+        if (!isLoopback(req.socket.remoteAddress) || req.headers["x-factory-action"] !== "analysis" ||
+            (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+          return sendJson(res, 403, { error: "Start analysis from the local dashboard." });
+        }
+        try {
+          const input = await analysisInput(body, execFileAsync);
+          repos = input.repos;
+          body.title = input.title;
+          body.body = input.body;
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+      }
       const title = typeof body?.title === "string" ? body.title.trim() : "";
       if (!title) return sendJson(res, 400, { error: "title is required" });
       const desc = typeof body?.body === "string" ? body.body.trim() : "";
@@ -885,6 +913,7 @@ function startServer(opts) {
       const reqPath = path.join(opts.jobsDir, "requests.jsonl");
       const seq = nextEventSeq(reqPath);
       const record = { type: "start", seq, at: new Date().toISOString(), title, body: desc, labels };
+      if (repos) record.repos = repos;
       if (ceremony) record.ceremony = ceremony;
       fs.appendFileSync(reqPath, JSON.stringify(record) + "\n", "utf-8");
       return sendJson(res, 200, { ok: true, seq, labels, ceremony });

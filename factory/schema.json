@@ -28,7 +28,8 @@
       "required": ["id", "issue", "title", "stage", "round", "started"],
       "properties": {
         "id": { "type": "string" },
-        "issue": { "type": "integer" },
+        "analysis_requested": { "type": "boolean" },
+        "issue": { "type": ["integer", "null"] },
         "title": { "type": "string" },
         "issue_url": { "type": ["string", "null"] },
         "issue_labels": { "type": "array", "items": { "type": "string" } },
