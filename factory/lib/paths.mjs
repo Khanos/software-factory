@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -114,4 +114,79 @@ export function atomicWriteText(filePath, text) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, "utf-8");
   fs.renameSync(tmp, filePath);
+}
+
+export function removeJobWorktreesAndDir(
+  jobsDir,
+  jobId,
+  job = null,
+  { deleteBranch = false, gitFn = null } = {},
+) {
+  if (
+    typeof jobId !== "string"
+    || !jobId
+    || jobId === "."
+    || jobId === ".."
+    || jobId.includes("/")
+    || jobId.includes("\\")
+    || jobId.includes("\0")
+  ) {
+    throw new Error(`invalid job id: ${JSON.stringify(jobId)}`);
+  }
+  const root = path.resolve(jobsDir);
+  const resolvedJobDir = path.resolve(root, jobId);
+  if (!resolvedJobDir.startsWith(root + path.sep)) {
+    throw new Error(`unsafe job directory outside jobs root: ${resolvedJobDir}`);
+  }
+
+  const runGit = gitFn || ((cwd, args) => spawnSync("git", args, { cwd, encoding: "utf-8" }));
+  const repos = [];
+  if (Array.isArray(job?.target_repos) && job.target_repos.length) {
+    for (const r of job.target_repos) {
+      if (r && r.path) repos.push({ name: r.name || path.basename(r.path), path: r.path });
+    }
+  } else if (job?.worktree && fs.existsSync(job.worktree)) {
+    const common = runGit(job.worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const commonDir = common?.status === 0 ? String(common.stdout || "").trim() : "";
+    if (commonDir && path.basename(commonDir) === ".git") {
+      const repoPath = path.dirname(commonDir);
+      repos.push({ name: path.basename(repoPath), path: repoPath });
+    }
+  }
+
+  const worktreesCleaned = [];
+  const branchesDeleted = [];
+  const prefix = resolvedJobDir + path.sep;
+
+  for (const r of repos) {
+    if (!r.path || !fs.existsSync(r.path)) continue;
+    const candidates = new Set();
+    if (r.name) candidates.add(path.resolve(jobWorktreePath(resolvedJobDir, r.name)));
+    if (job?.worktree) {
+      const wtResolved = path.resolve(job.worktree);
+      if (wtResolved.startsWith(prefix)) candidates.add(wtResolved);
+    }
+    for (const wt of candidates) {
+      try {
+        const res = runGit(r.path, ["worktree", "remove", "--force", wt]);
+        if (res && res.status === 0) worktreesCleaned.push(wt);
+      } catch {}
+    }
+    try {
+      runGit(r.path, ["worktree", "prune"]);
+    } catch {}
+    if (deleteBranch && typeof job?.branch === "string" && job.branch.startsWith("factory/")) {
+      try {
+        const res = runGit(r.path, ["branch", "-D", job.branch]);
+        if (res && res.status === 0) branchesDeleted.push(`${r.name}:${job.branch}`);
+      } catch {}
+    }
+  }
+
+  fs.rmSync(resolvedJobDir, { recursive: true, force: true });
+  return {
+    removed_dir: resolvedJobDir,
+    worktrees_cleaned: worktreesCleaned,
+    branches_deleted: branchesDeleted,
+  };
 }

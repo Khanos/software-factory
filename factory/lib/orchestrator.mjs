@@ -14,6 +14,7 @@ import {
 } from "./decisions.mjs";
 import { appendRoutingEvent, estimateCostUsd } from "./logging.mjs";
 import { resolveStage, RoutingError } from "./router.mjs";
+import { loadSettings, resolveStagePreferences } from "./settings.mjs";
 
 export class FactoryError extends Error {
   constructor(message) {
@@ -315,6 +316,7 @@ export function executeStage({
   outputFile,
   profile = "balanced",
   unhealthy = null,
+  settings = null,
   extraContext = null,
   execFn = defaultExec,
   gitFn = defaultGit,
@@ -333,6 +335,8 @@ export function executeStage({
 
   const intake = job.intake || {};
   const highStakesFrontier = job.ceremony?.level === "high_stakes" && ["reviewer-code", "reviewer-security", "approver"].includes(role);
+  const effectiveSettings = settings ?? (jobDir ? loadSettings(path.dirname(jobDir)) : null);
+  const prefs = resolveStagePreferences(role, { job, settings: effectiveSettings });
   let plan;
   try {
     plan = resolveStage(config, availability, role, {
@@ -342,9 +346,9 @@ export function executeStage({
       profile,
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
-      preferredProvider: job.provider_override || null,
-      preferredModel: job.model_override || null,
-      preferredEffort: job.effort_override || null,
+      preferredProvider: prefs.preferredProvider,
+      preferredModel: prefs.preferredModel,
+      preferredEffort: prefs.preferredEffort,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);
@@ -475,6 +479,7 @@ export async function executeStageAsync({
   outputFile,
   profile = "balanced",
   unhealthy = null,
+  settings = null,
   extraContext = null,
   execStreamFn = defaultExecStream,
   gitFn = defaultGit,
@@ -493,6 +498,8 @@ export async function executeStageAsync({
 
   const intake = job.intake || {};
   const highStakesFrontier = job.ceremony?.level === "high_stakes" && ["reviewer-code", "reviewer-security", "approver"].includes(role);
+  const effectiveSettings = settings ?? (jobDir ? loadSettings(path.dirname(jobDir)) : null);
+  const prefs = resolveStagePreferences(role, { job, settings: effectiveSettings });
   let plan;
   try {
     plan = resolveStage(config, availability, role, {
@@ -502,9 +509,9 @@ export async function executeStageAsync({
       profile,
       unhealthy: circuit,
       minTier: highStakesFrontier ? "frontier" : null,
-      preferredProvider: job.provider_override || null,
-      preferredModel: job.model_override || null,
-      preferredEffort: job.effort_override || null,
+      preferredProvider: prefs.preferredProvider,
+      preferredModel: prefs.preferredModel,
+      preferredEffort: prefs.preferredEffort,
     });
   } catch (err) {
     if (err instanceof RoutingError) throw new FactoryError(err.message);

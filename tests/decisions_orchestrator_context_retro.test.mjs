@@ -12,6 +12,7 @@ import { readRoutingEvents } from "../factory/lib/logging.mjs";
 import { buildStagePrompt, executeStage, executeStageAsync, FactoryError, validateReport } from "../factory/lib/orchestrator.mjs";
 import { appendUniqueLessons, applyRetroOutputs, shouldRunRetro } from "../factory/lib/retro.mjs";
 import { resolveStage } from "../factory/lib/router.mjs";
+import { saveSettings } from "../factory/lib/settings.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG = JSON.parse(fs.readFileSync(path.join(REPO, "factory", "config.json"), "utf-8"));
@@ -387,5 +388,102 @@ test("orchestrator: executeStageAsync falls back on empty agy permission error, 
     const startEvt = activityLines.find((e) => e.type === "start" && e.provider.startsWith("antigravity/"));
     assert.equal(startEvt.model, "gemini-4-neon-low");
     assert.equal(startEvt.provider, "antigravity/gemini-4-neon-low");
+  });
+});
+
+test("orchestrator: executeStageAsync reads settings.json live, falls back cleanly, and yields to job override", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const jobDir = path.join(jobsDir, "003-settings");
+    const targetRepo = path.join(tmp, "app");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.mkdirSync(targetRepo, { recursive: true });
+
+    saveSettings(
+      jobsDir,
+      {
+        version: 1,
+        stages: {
+          intake: { provider: "antigravity", model: "gemini-4-neon-high", effort: "high" },
+        },
+      },
+      CONFIG,
+    );
+
+    const availability = {
+      providers: {
+        antigravity: { available: true, models: ["gemini-4-neon-high"] },
+        codex: { available: true, models: ["default"] },
+      },
+    };
+    const job = {
+      id: "003-settings",
+      issue: null,
+      pr: null,
+      branch: "factory/003-settings",
+      worktree: null,
+      target_repos: [{ name: "app", path: targetRepo, base_branch: "main" }],
+      round: 0,
+      intake: {},
+    };
+
+    const calls = [];
+    const [report1, sel1] = await executeStageAsync({
+      repo: REPO,
+      config: CONFIG,
+      availability,
+      job,
+      jobDir,
+      role: "intake",
+      outputFile: "intake.md",
+      execStreamFn: async (invocation) => {
+        calls.push(`${invocation.target.provider}/${invocation.target.model}:${invocation.effort_applied}`);
+        if (invocation.target.provider === "antigravity") {
+          return [1, "", "Error 429: rate limit exceeded"];
+        }
+        return [
+          0,
+          JSON.stringify({
+            type: "item.completed",
+            item: {
+              type: "agent_message",
+              text: "DECISION: ACCEPT\nCOMPLEXITY: low\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- Accepted.\n",
+            },
+          }) + "\n",
+          "",
+        ];
+      },
+    });
+    assert.ok(report1.startsWith("DECISION: ACCEPT"));
+    assert.equal(sel1.provider, "codex");
+    assert.deepEqual(calls, ["antigravity/gemini-4-neon-high:high", "codex/default:high"]);
+
+    // Job override takes precedence over settings.json
+    const calls2 = [];
+    const [, sel2] = await executeStageAsync({
+      repo: REPO,
+      config: CONFIG,
+      availability,
+      job: { ...job, provider_override: "codex", model_override: "default", effort_override: "medium" },
+      jobDir,
+      role: "intake",
+      outputFile: "intake.md",
+      execStreamFn: async (invocation) => {
+        calls2.push(`${invocation.target.provider}/${invocation.target.model}:${invocation.effort_applied}`);
+        return [
+          0,
+          JSON.stringify({
+            type: "item.completed",
+            item: {
+              type: "agent_message",
+              text: "DECISION: ACCEPT\nCOMPLEXITY: low\nRISK: low\nSURFACES: none\nRESCOPED: no\n\n## Summary\n- Accepted.\n",
+            },
+          }) + "\n",
+          "",
+        ];
+      },
+    });
+    assert.equal(sel2.provider, "codex");
+    assert.deepEqual(calls2, ["codex/default:medium"]);
   });
 });

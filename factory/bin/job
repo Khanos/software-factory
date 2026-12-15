@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { prDescription } from "../lib/pr-description.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ import {
   atomicWriteText,
   discoverTargetRepos,
   jobWorktreePath,
+  removeJobWorktreesAndDir,
   resolveFactoryHome,
   resolveJobsDir,
 } from "../lib/paths.mjs";
@@ -366,17 +368,26 @@ export function createTask(title, text, { repoArgs = null, cwd = process.cwd(), 
 
 export function advanceJob(job, stage, { jobsDir = null, ensureWorktreeFn = ensureWorktrees, commentFn = comment, labelFn = label } = {}) {
   const old = job.stage;
+  const d = path.join(getJobsDir(jobsDir), job.id);
+  const rejFile = path.join(d, "rejection.md");
   requireCond(
-    (TRANSITIONS[old] && TRANSITIONS[old].has(stage)) || (stage === "merged" && !TERMINAL.has(old)),
+    (TRANSITIONS[old] && TRANSITIONS[old].has(stage))
+      || (stage === "merged" && !TERMINAL.has(old))
+      || (stage === "rejected" && !TERMINAL.has(old) && fs.existsSync(rejFile)),
     `${job.id}: ${old} -> ${stage} is not a legal transition`,
   );
-  const d = path.join(getJobsDir(jobsDir), job.id);
   const intakePath = path.join(d, "intake.md");
   const decision = fs.existsSync(intakePath) ? headerMap(intakePath).DECISION : null;
 
-  if (stage === "rejected" && WAITING.has(old)) {
-    requireCond(fs.existsSync(path.join(d, "rejection.md")), "use `job reject` to reject a waiting job");
-    const reason = fs.readFileSync(path.join(d, "rejection.md"), "utf-8").split("\n").slice(1).join("\n").trim();
+  if (stage === "rejected" && (WAITING.has(old) || (old !== "intake" && fs.existsSync(rejFile)))) {
+    requireCond(fs.existsSync(rejFile), "use `job reject` to reject a waiting job");
+    const rawLines = fs.readFileSync(rejFile, "utf-8").split("\n").slice(1);
+    const reason = rawLines.join("\n").trim();
+    const cleanReason = rawLines
+      .filter((l, idx) => !(idx === 0 && !l.trim()) && !/^By @\S+\.?$/.test(l.trim()))
+      .join("\n")
+      .trim();
+    job.rejection_reason = cleanReason || null;
     if (job.issue) {
       commentFn("issue", job.issue, `### Factory: rejected\n\n${reason}`);
       const wLabel = { "needs-info": LABELS.needs_info, "needs-human": LABELS.needs_human, grill: LABELS.grill }[old];
@@ -481,6 +492,11 @@ export function advanceJob(job, stage, { jobsDir = null, ensureWorktreeFn = ensu
 
   job.stage = stage;
   job.ended = TERMINAL.has(stage) || WAITING.has(stage) ? utcNowIso() : null;
+  if (stage === "rejected") {
+    job.hold = null;
+    job.archived = true;
+    job.archived_at = job.archived_at || utcNowIso();
+  }
   return job;
 }
 
@@ -526,6 +542,20 @@ export function continuePhase(job, { jobsDir = null, ensureWorktreeFn = ensureWo
   return advanceJob(job, "review", { jobsDir, ensureWorktreeFn, commentFn, labelFn });
 }
 
+export function commitWorktreeChanges(wt, job, { message = null, gitFn = null } = {}) {
+  if (!wt || !fs.existsSync(wt)) return { committed: false, sha: null };
+  const _git = gitFn || ((cwd, ...a) => runCmd(["git", ...a], { cwd }));
+  const statusOut = (_git(wt, "status", "--porcelain")?.stdout || "").trim();
+  if (!statusOut) return { committed: false, sha: null };
+  _git(wt, "add", "-A");
+  const stagedOut = (_git(wt, "diff", "--cached", "--name-only")?.stdout || "").trim();
+  if (!stagedOut) return { committed: false, sha: null };
+  const msg = message || `${job.title || job.id} (factory ${job.id}${job.round ? ` round ${job.round}` : ""})`;
+  _git(wt, "commit", "-m", msg);
+  const sha = (_git(wt, "rev-parse", "HEAD")?.stdout || "").trim() || null;
+  return { committed: true, sha };
+}
+
 export function openPrsForJob(job, { jobsDir = null, gitFn = null, ghFn = null } = {}) {
   const d = path.join(getJobsDir(jobsDir), job.id);
   const branch = job.branch;
@@ -540,6 +570,20 @@ export function openPrsForJob(job, { jobsDir = null, gitFn = null, ghFn = null }
     let wt = jobWorktreePath(d, repoInfo.name);
     if (!fs.existsSync(wt)) wt = job.worktree && fs.existsSync(job.worktree) ? job.worktree : repoInfo.path;
     const base = repoInfo.base_branch || BASE;
+    commitWorktreeChanges(wt, job, { gitFn });
+    if (!gitFn) {
+      let baseRef = `origin/${base}`;
+      if (runCmd(["git", "rev-parse", "--verify", baseRef], { cwd: wt, check: false }).status !== 0) {
+        baseRef = base;
+      }
+      const aheadRes = runCmd(["git", "rev-list", "--count", `${baseRef}..HEAD`], { cwd: wt, check: false });
+      const aheadCount = aheadRes.status === 0 ? Number((aheadRes.stdout || "").trim()) : NaN;
+      if (aheadCount === 0) {
+        throw new Refused(
+          `No changes to open a PR for in ${repoInfo.name}: branch ${branch} has 0 commits ahead of ${base} and no uncommitted changes.`,
+        );
+      }
+    }
     _git(wt, "push", "-u", "origin", branch);
     const existingRaw = _gh(wt, "pr", "list", "--head", branch, "--state", "open", "--json", "number,url");
     const existing = existingRaw ? JSON.parse(existingRaw) : [];
@@ -549,9 +593,7 @@ export function openPrsForJob(job, { jobsDir = null, gitFn = null, ghFn = null }
       prUrl = existing[0].url;
       _gh(wt, "pr", "ready", String(prNum));
     } else {
-      const parts = [`Automated implementation for \`${job.id}\`: **${job.title}**.`];
-      if (job.issue) parts.push(`Closes #${job.issue}`);
-      prUrl = _gh(wt, "pr", "create", "--base", base, "--head", branch, `--title=${job.title}`, `--body=${parts.join("\n\n")}`);
+      prUrl = _gh(wt, "pr", "create", "--base", base, "--head", branch, `--title=${job.title}`, `--body=${prDescription(job, d)}`);
       const m = /\/pull\/(\d+)/.exec(prUrl);
       prNum = m ? Number(m[1]) : null;
     }
@@ -563,8 +605,8 @@ export function openPrsForJob(job, { jobsDir = null, gitFn = null, ghFn = null }
 
   if (created.length > 1) {
     for (const [wt, cur] of created) {
-      const siblings = created.filter(([, o]) => o.name !== cur.name).map(([, o]) => `- **${o.name}**: ${o.pr_url}`);
-      const crossBody = `Automated implementation for \`${job.id}\`: **${job.title}**.\n\n## Related Pull Requests\n\n${siblings.join("\n")}`;
+      const siblings = created.filter(([, o]) => o.name !== cur.name).map(([, o]) => `[${o.name}](${o.pr_url})`);
+      const crossBody = prDescription(job, d, siblings);
       if (cur.pr) _gh(wt, "pr", "edit", String(cur.pr), "--body", crossBody);
     }
   }
@@ -624,7 +666,7 @@ function cmdSummary(args) {
 async function main(argv) {
   const [cmd, ...args] = argv;
   if (!cmd || cmd === "-h" || cmd === "--help") {
-    console.log("Usage: job <create-task|advance|finish-grill|open-prs|feedback|answer|reject|agents|sync|summary> ...");
+    console.log("Usage: job <create-task|advance|finish-grill|commit-worktree|open-prs|feedback|answer|reject|delete|agents|sync|summary> ...");
     return;
   }
   try {
@@ -647,6 +689,18 @@ async function main(argv) {
       const job = finishGrill(syncJob(resolveJob(args[0])), { skipped: args[1] === "--skip" });
       saveJob(syncJob(job));
       console.log(`${job.id}: ${job.stage} (design.md written)`);
+    } else if (cmd === "commit-worktree" && args.length === 1) {
+      const job = syncJob(resolveJob(args[0]));
+      const d = path.join(getJobsDir(), job.id);
+      const repos = job.target_repos?.length
+        ? job.target_repos.map((r) => jobWorktreePath(d, r.name))
+        : (job.worktree ? [job.worktree] : []);
+      const results = [];
+      for (const wt of repos) {
+        const res = commitWorktreeChanges(wt, job);
+        if (res.committed) results.push(`${path.basename(wt)}:${res.sha?.slice(0, 7)}`);
+      }
+      console.log(`${job.id}: ${results.length ? results.join(", ") : "clean"}`);
     } else if (cmd === "open-prs" && args.length === 1) {
       let job = openPrsForJob(syncJob(resolveJob(args[0])));
       job = advanceJob(job, "pr-ready");
@@ -687,12 +741,17 @@ async function main(argv) {
       console.log(`${job.id}: answered, moved to intake`);
     } else if (cmd === "reject" && args.length === 1) {
       const job = resolveJob(args[0]);
-      if (!WAITING.has(job.stage)) die(`${job.id} is in ${job.stage}, not waiting`);
+      if (TERMINAL.has(job.stage)) die(`${job.id} is already in terminal stage ${job.stage}`);
       const text = readStdin().trim();
       const body = text ? `\n\n${text}\n` : "\n";
       fs.writeFileSync(path.join(getJobsDir(), job.id, "rejection.md"), `REJECTED\n\nBy @${operator()}.${body}`, "utf-8");
       saveJob(advanceJob(syncJob(job), "rejected"));
       console.log(`${job.id}: rejected`);
+    } else if (cmd === "delete" && args.length >= 1) {
+      const job = resolveJob(args[0]);
+      const deleteBranch = args.includes("--delete-branch");
+      removeJobWorktreesAndDir(getJobsDir(), job.id, job, { deleteBranch });
+      console.log(`${job.id}: deleted`);
     } else if (cmd === "hold" && args.length >= 1) {
       const job = syncJob(resolveJob(args[0]));
       if (TERMINAL.has(job.stage)) die(`${job.id} is already in terminal stage ${job.stage}`);

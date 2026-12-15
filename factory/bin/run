@@ -401,6 +401,8 @@ async function runJob(jobId, availability, profile, unhealthy) {
         advance(job, "needs-human");
         return;
       }
+      const commitOut = factory("job", "commit-worktree", job.id).stdout.trim();
+      if (commitOut && !commitOut.endsWith(": clean")) console.log(commitOut);
       advance(job, "gate");
     } else if (stage === "gate") {
       const res = factory("gate", jobId, { check: false });
@@ -712,7 +714,7 @@ async function main(argv) {
         if (hasPendingRequests(JOBS) || hasPendingEvents(JOBS) || localActiveJobs(pos[0] || null).length) {
           await safeRunOnce();
         }
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
     return await runOnce(false);

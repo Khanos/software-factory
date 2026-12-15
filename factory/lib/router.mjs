@@ -116,7 +116,9 @@ export function resolveStage(
     const key = `${preferredProvider}::${preferredModel}`;
     if (!seen.has(key) && isAvailable(availability, preferredProvider, preferredModel, unhealthySet)) {
       seen.add(key);
-      candidates.push({ provider: preferredProvider, model: preferredModel, effort, tier });
+      const suffixMatch = String(preferredModel).match(/-(low|medium|high)$/);
+      const candidateEffort = preferredEffort || (suffixMatch ? suffixMatch[1] : effort);
+      candidates.push({ provider: preferredProvider, model: preferredModel, effort: candidateEffort, tier });
     }
   }
 

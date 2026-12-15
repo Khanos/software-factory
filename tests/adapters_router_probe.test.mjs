@@ -8,6 +8,12 @@ import { fileURLToPath } from "node:url";
 import { buildInvocation, classifyError, parseInvocationResult } from "../factory/lib/adapters.mjs";
 import { probeProviders } from "../factory/lib/probe.mjs";
 import { resolveStage, RoutingError } from "../factory/lib/router.mjs";
+import {
+  loadSettings,
+  resolveStagePreferences,
+  saveSettings,
+  SettingsValidationError,
+} from "../factory/lib/settings.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG = JSON.parse(fs.readFileSync(path.join(REPO, "factory", "config.json"), "utf-8"));
@@ -213,5 +219,117 @@ test("probe: health_check filters unsupported Codex models, flags deprecated Gem
     // Cached within TTL
     await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: fakeRun, fetchJson: fakeFetch, env: {}, cachePath, now: 1100 });
     assert.equal(fetchCalls, 1);
+  });
+});
+
+test("settings: load, save, validate errors, precedence, and router suffixed model preservation", () => {
+  withTempDir((tmp) => {
+    const empty = loadSettings(tmp);
+    assert.deepEqual(empty, { version: 1, stages: {} });
+
+    const saved = saveSettings(
+      tmp,
+      {
+        version: 1,
+        stages: {
+          intake: { provider: "antigravity", model: "gemini-4-neon-high", effort: "auto" },
+          builder: { provider: "codex", model: "default", effort: "high" },
+          retro: { provider: "auto", model: "auto", effort: "auto" },
+        },
+      },
+      CONFIG,
+    );
+    assert.deepEqual(saved, {
+      version: 1,
+      stages: {
+        intake: { provider: "antigravity", model: "gemini-4-neon-high", effort: null },
+        builder: { provider: "codex", model: "default", effort: "high" },
+      },
+    });
+    assert.deepEqual(loadSettings(tmp), saved);
+
+    assert.throws(
+      () => saveSettings(tmp, { stages: { nope: { provider: "codex" } } }, CONFIG),
+      SettingsValidationError,
+    );
+    assert.throws(
+      () => saveSettings(tmp, { stages: { intake: { provider: "unknown-prov" } } }, CONFIG),
+      SettingsValidationError,
+    );
+    assert.throws(
+      () => saveSettings(tmp, { stages: { intake: { provider: "auto", model: "default" } } }, CONFIG),
+      SettingsValidationError,
+    );
+    assert.throws(
+      () => saveSettings(tmp, { stages: { intake: { provider: "codex", effort: "extreme" } } }, CONFIG),
+      SettingsValidationError,
+    );
+
+    // Precedence: job override beats settings, and job provider_override does not inherit mismatched stage model
+    const p1 = resolveStagePreferences("intake", { job: {}, settings: saved });
+    assert.deepEqual(p1, { preferredProvider: "antigravity", preferredModel: "gemini-4-neon-high", preferredEffort: null });
+
+    const p2 = resolveStagePreferences("intake", {
+      job: { provider_override: "codex", effort_override: "medium" },
+      settings: saved,
+    });
+    assert.deepEqual(p2, { preferredProvider: "codex", preferredModel: null, preferredEffort: "medium" });
+
+    // Router preserves explicit suffixed model effort when preferredEffort is null
+    const avail = {
+      providers: {
+        antigravity: { available: true, models: ["gemini-4-neon-high", "gemini-4-neon-low"] },
+        codex: { available: true, models: ["default"] },
+      },
+    };
+    const plan = resolveStage(CONFIG, avail, "intake", {
+      preferredProvider: p1.preferredProvider,
+      preferredModel: p1.preferredModel,
+      preferredEffort: p1.preferredEffort,
+    });
+    assert.equal(plan.selected.provider, "antigravity");
+    assert.equal(plan.selected.model, "gemini-4-neon-high");
+    assert.equal(plan.selected.effort, "high");
+    assert.ok(plan.candidates.some((c) => c.provider === "codex" && c.model === "default"));
+  });
+});
+
+test("probe: forceRefresh bypasses cache TTL and async runCmd probes models concurrently preserving order", async () => {
+  const cfg = {
+    providers: {
+      codex: {
+        kind: "codex-cli",
+        binary: "codex",
+        health_check: ["codex", "exec", "--model", "{model}", "Reply with OK"],
+        models: ["default", "gpt-5.4", "gpt-5.4-mini"],
+      },
+    },
+    probe: { timeout_seconds: 5, cache_ttl_seconds: 300 },
+  };
+  let calls = 0;
+  const asyncRun = async (argv) => {
+    calls += 1;
+    const m = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : "default";
+    // Stagger completion times inversely to verify original model order is preserved
+    const delay = m === "default" ? 30 : m === "gpt-5.4" ? 5 : 15;
+    await new Promise((r) => setTimeout(r, delay));
+    if (m === "gpt-5.4") return [1, "", "unsupported model"];
+    return [0, "OK", ""];
+  };
+
+  await withTempDir(async (tmp) => {
+    const cachePath = path.join(tmp, "probe-cache.json");
+    const first = await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: asyncRun, env: {}, cachePath, now: 1000 });
+    assert.deepEqual(first.providers.codex.models, ["default", "gpt-5.4-mini"]);
+    assert.equal(calls, 3);
+
+    // Within TTL without forceRefresh -> uses cache
+    await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: asyncRun, env: {}, cachePath, now: 1100 });
+    assert.equal(calls, 3);
+
+    // Within TTL WITH forceRefresh: true -> re-probes
+    const refreshed = await probeProviders(cfg, { which: (n) => `/usr/bin/${n}`, runCmd: asyncRun, env: {}, cachePath, now: 1100, forceRefresh: true });
+    assert.deepEqual(refreshed.providers.codex.models, ["default", "gpt-5.4-mini"]);
+    assert.equal(calls, 6);
   });
 });

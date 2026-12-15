@@ -127,6 +127,10 @@ test("job: transitions, grill triggers, mirrored answer detection, design.md, de
     assert.ok(designMd.includes("design-visual.html"));
 
     const ghCalls = [];
+    updated.issue = 42;
+    updated.ceremony = { level: "small_feature" };
+    fs.writeFileSync(path.join(jdir, "build.md"), "## PR summary\nFix login.\n## PR changes\n- **Auth:** Refresh tokens.\n## PR evidence\nTests: PASS 24/24 passing");
+    fs.writeFileSync(path.join(jdir, "routing.jsonl"), JSON.stringify({ role: "builder", status: "ok", provider: "OpenAI", model: "codex", effort: "medium" }));
     const prJob = openPrsForJob(updated, {
       jobsDir,
       gitFn: () => ({ status: 0, stdout: "", stderr: "" }),
@@ -143,6 +147,14 @@ test("job: transitions, grill triggers, mirrored answer detection, design.md, de
     assert.equal(prJob.prs.length, 2);
     const edits = ghCalls.filter(([, a]) => a[0] === "pr" && a[1] === "edit");
     assert.equal(edits.length, 2);
+    for (const [, args] of ghCalls.filter(([, a]) => ["create", "edit"].includes(a[1]))) {
+      const body = args.at(-1).replace(/^--body=/, "");
+      assert.deepEqual(body.match(/^## .+$/gm), ["## TL;DR", "## Changes", "## Evidence", "## AI Context"]);
+      for (const value of ["Fix login.", "small_feature", "Closes #42", "Refresh tokens.", "✅ | 24/24 passing", "Software Factory", "OpenAI | codex | `medium`"]) {
+        assert.ok(body.includes(value), value);
+      }
+      assert.doesNotMatch(body, /{{/);
+    }
     assert.ok(edits[0][1].at(-1).includes("https://github.com/org/web/pull/20"));
     assert.ok(edits[1][1].at(-1).includes("https://github.com/org/api/pull/10"));
   });
@@ -1003,6 +1015,263 @@ test("dashboard Details tab: GET /api/jobs/:id/details returns repo, git diff nu
       assert.equal(isAlive(gcPid), false, "descendant child process should be terminated");
     } finally {
       srv.proc.kill();
+    }
+  });
+});
+
+test("reject-to-archive and permanent delete API/CLI/UI", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const repo = path.join(tmp, "app");
+    fs.mkdirSync(repo, { recursive: true });
+    const gitExec = (...args) => {
+      const r = spawnSync("git", args, {
+        cwd: repo,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" },
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout || "";
+    };
+    gitExec("init", "-b", "main");
+    fs.writeFileSync(path.join(repo, "README.md"), "# App\n");
+    gitExec("add", ".");
+    gitExec("commit", "-m", "init");
+
+    // Job 1: on-hold job with worktree + factory/ branch -> reject -> archive -> permanent delete
+    const job1 = createTask("Reject And Delete", "Test reject/archive/delete", { repoArgs: [repo], jobsDir });
+    const job1Dir = path.join(jobsDir, job1.id);
+    const wt1 = path.join(job1Dir, "worktrees", "app");
+    fs.mkdirSync(path.dirname(wt1), { recursive: true });
+    gitExec("worktree", "add", "-b", job1.branch, wt1, "main");
+    job1.stage = "on-hold";
+    job1.worktree = wt1;
+    job1.hold = { reason: "provider_quota", provider: "antigravity", resume_stage: "build", message: "quota hit" };
+    fs.writeFileSync(path.join(job1Dir, "job.json"), JSON.stringify(job1, null, 2));
+
+    // Job 2: merged job -> reject should return 409
+    const job2 = createTask("Already Merged", "Merged job", { repoArgs: [repo], jobsDir });
+    const job2Dir = path.join(jobsDir, job2.id);
+    job2.stage = "merged";
+    fs.writeFileSync(path.join(job2Dir, "job.json"), JSON.stringify(job2, null, 2));
+
+    // Job 3: for CLI `job delete`
+    const job3 = createTask("Cli Delete", "Delete via CLI", { repoArgs: [repo], jobsDir });
+    const job3Dir = path.join(jobsDir, job3.id);
+
+    const srv = await startDashboard(jobsDir);
+    try {
+      const base = srv.ready.url.replace(/\/$/, "");
+
+      // 1. POST /api/jobs/:id/reject on on-hold job
+      const rejRes = await fetch(`${base}/api/jobs/${job1.id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "No longer needed" }),
+      });
+      assert.equal(rejRes.status, 200);
+      const rejData = await rejRes.json();
+      assert.equal(rejData.ok, true);
+      assert.equal(rejData.stage, "rejected");
+      assert.equal(rejData.archived, true);
+
+      const saved1 = JSON.parse(fs.readFileSync(path.join(job1Dir, "job.json"), "utf-8"));
+      assert.equal(saved1.stage, "rejected");
+      assert.equal(saved1.archived, true);
+      assert.equal(saved1.hold, null);
+      assert.equal(saved1.rejection_reason, "No longer needed");
+      assert.ok(fs.readFileSync(path.join(job1Dir, "rejection.md"), "utf-8").includes("No longer needed"));
+
+      const listAfterRej = await (await fetch(`${base}/api/jobs`)).json();
+      const item1 = listAfterRej.find((j) => j.id === job1.id);
+      assert.equal(item1.archived, true);
+      assert.equal(item1.rejection_reason, "No longer needed");
+      assert.equal(item1.worktree_exists, true);
+
+      const details1 = await (await fetch(`${base}/api/jobs/${job1.id}/details`)).json();
+      assert.equal(details1.archived, true);
+      assert.equal(details1.rejection_reason, "No longer needed");
+
+      // 2. Rejecting a merged job returns 409
+      const mergedRej = await fetch(`${base}/api/jobs/${job2.id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Nope" }),
+      });
+      assert.equal(mergedRej.status, 409);
+
+      // 3. DELETE /api/jobs/:id?delete_branch=1 cleans worktree, branch, and directory
+      const delRes = await fetch(`${base}/api/jobs/${job1.id}?delete_branch=1`, { method: "DELETE" });
+      assert.equal(delRes.status, 200);
+      const delData = await delRes.json();
+      assert.equal(delData.ok, true);
+      assert.equal(delData.deleted, true);
+      assert.equal(fs.existsSync(job1Dir), false);
+      assert.equal(gitExec("branch", "--list", job1.branch).trim(), "");
+      assert.ok(!gitExec("worktree", "list").includes(job1.id));
+
+      const listAfterDel = await (await fetch(`${base}/api/jobs`)).json();
+      assert.equal(listAfterDel.some((j) => j.id === job1.id), false);
+      const getDeleted = await fetch(`${base}/api/jobs/${job1.id}`);
+      assert.equal(getDeleted.status, 404);
+    } finally {
+      srv.proc.kill();
+    }
+
+    // 4. CLI `job delete` removes job directory from disk
+    const jobBin = path.join(REPO, "factory", "bin", "job");
+    const cliDel = spawnSync(process.execPath, [jobBin, "delete", job3.id], {
+      cwd: REPO,
+      env: { ...process.env, FACTORY_HOME: REPO, FACTORY_JOBS_DIR: jobsDir },
+      encoding: "utf-8",
+    });
+    assert.equal(cliDel.status, 0, cliDel.stderr);
+    assert.equal(fs.existsSync(job3Dir), false);
+
+    // 5. Verify dashboard.html wires data-reject-job, Archive view, and delete modal
+    const html = fs.readFileSync(path.join(REPO, "factory", "dashboard.html"), "utf-8");
+    assert.ok(html.includes("data-reject-job"));
+    assert.ok(html.includes('e.target.closest(\'[data-reject-job]\')'));
+    assert.ok(html.includes('data-main-tab="archive"'));
+    assert.ok(html.includes('id="view-archive"'));
+    assert.ok(html.includes('id="delete-modal"'));
+  });
+});
+
+test("dashboard settings API and UI: GET/PUT /api/settings, persistence, validation, and HTML wiring", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    const srv = await startDashboard(jobsDir);
+    try {
+      const base = srv.ready.url.replace(/\/$/, "");
+
+      const initialRes = await fetch(`${base}/api/settings`);
+      assert.equal(initialRes.status, 200);
+      const initial = await initialRes.json();
+      assert.equal(initial.version, 1);
+      assert.ok(initial.path.endsWith("settings.json"));
+      assert.deepEqual(initial.settings, { version: 1, stages: {} });
+      assert.ok(initial.stages.some((s) => s.role === "intake"));
+      assert.ok(initial.stages.some((s) => s.role === "builder"));
+      assert.ok(initial.stages.some((s) => s.role === "reviewer-code"));
+
+      const putRes = await fetch(`${base}/api/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          version: 1,
+          stages: {
+            intake: { provider: "antigravity", model: "gemini-4-neon-low", effort: "low" },
+            builder: { provider: "codex", model: "default", effort: "high" },
+            retro: { provider: "auto", model: "auto", effort: "auto" },
+          },
+        }),
+      });
+      assert.equal(putRes.status, 200);
+      const putData = await putRes.json();
+      assert.equal(putData.ok, true);
+      assert.deepEqual(putData.settings.stages, {
+        intake: { provider: "antigravity", model: "gemini-4-neon-low", effort: "low" },
+        builder: { provider: "codex", model: "default", effort: "high" },
+      });
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(jobsDir, "settings.json"), "utf-8"));
+      assert.deepEqual(persisted, putData.settings);
+
+      const reloadRes = await fetch(`${base}/api/settings`);
+      const reloaded = await reloadRes.json();
+      assert.deepEqual(reloaded.stages.find((s) => s.role === "intake").override, {
+        provider: "antigravity",
+        model: "gemini-4-neon-low",
+        effort: "low",
+      });
+
+      const badRes = await fetch(`${base}/api/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          stages: { intake: { provider: "nonexistent-provider", effort: "low" } },
+        }),
+      });
+      assert.equal(badRes.status, 400);
+      const badData = await badRes.json();
+      assert.equal(badData.ok, false);
+      assert.ok(badData.error.includes("unknown provider"));
+    } finally {
+      srv.proc.kill();
+    }
+
+    const html = fs.readFileSync(path.join(REPO, "factory", "dashboard.html"), "utf-8");
+    assert.ok(html.includes('data-main-tab="settings"'));
+    assert.ok(html.includes('id="view-settings"'));
+    assert.ok(html.includes("/api/settings"));
+  });
+});
+
+test("dashboard async git details cache invalidates on new commit and UI feedback primitives exist", async () => {
+  await withTempDir(async (tmp) => {
+    const jobsDir = path.join(tmp, "jobs");
+    const repo = path.join(tmp, "app");
+    fs.mkdirSync(repo, { recursive: true });
+    const gitExec = (...args) => {
+      const r = spawnSync("git", args, {
+        cwd: repo,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" },
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout || "";
+    };
+    gitExec("init", "-b", "main");
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
+    gitExec("add", ".");
+    gitExec("commit", "-m", "init");
+
+    const job = createTask("Fast Details", "Check async details cache", { repoArgs: [repo], jobsDir });
+    const jdir = path.join(jobsDir, job.id);
+    const wt = path.join(jdir, "worktrees", "app");
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    gitExec("worktree", "add", "-b", job.branch, wt, "main");
+    job.stage = "needs-human";
+    job.worktree = wt;
+    fs.writeFileSync(path.join(jdir, "job.json"), JSON.stringify(job, null, 2));
+
+    const wtGit = (...args) => {
+      const r = spawnSync("git", args, {
+        cwd: wt,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "t@example.com" },
+        encoding: "utf-8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout || "";
+    };
+    fs.writeFileSync(path.join(wt, "a.txt"), "one\ntwo\n");
+    wtGit("add", ".");
+    wtGit("commit", "-m", "first change");
+
+    const srv = await startDashboard(jobsDir);
+    try {
+      const base = srv.ready.url.replace(/\/$/, "");
+      const d1 = await (await fetch(`${base}/api/jobs/${job.id}/details`)).json();
+      assert.equal(d1.changed_files.total, 1);
+      assert.equal(d1.changed_files.files[0].path, "a.txt");
+
+      // Second commit inside worktree must invalidate repoDiffCache immediately even within 3s TTL
+      fs.writeFileSync(path.join(wt, "b.txt"), "new file\n");
+      wtGit("add", ".");
+      wtGit("commit", "-m", "second change");
+
+      const d2 = await (await fetch(`${base}/api/jobs/${job.id}/details`)).json();
+      assert.equal(d2.changed_files.total, 2);
+      assert.ok(d2.changed_files.files.some((f) => f.path === "b.txt"));
+    } finally {
+      srv.proc.kill();
+    }
+
+    const html = fs.readFileSync(path.join(REPO, "factory", "dashboard.html"), "utf-8");
+    for (const marker of ['id="toast-stack"', 'id="top-progress"', "function showToast(", "function withButtonBusy(", "class=\"skel"]) {
+      assert.ok(html.includes(marker), `expected dashboard.html to include ${marker}`);
     }
   });
 });

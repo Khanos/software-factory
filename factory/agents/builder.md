@@ -97,6 +97,22 @@ The files changed and what each change does.
 ## Validation
 The commands you ran and whether each one passed.
 
+## PR summary
+Write 1–3 sentences explaining the problem and outcome across the whole branch.
+
+## PR changes
+- **[Area / Module]:** Explain what changed and why. Focus on behavior and architecture.
+- **Key trade-offs (optional):** Include non-obvious decisions or rollback notes when relevant.
+
+## PR evidence
+Lint / Typecheck: PASS <commands and results>
+Tests: PASS <counts and results>
+Skills: <skills actually used>
+
+These three PR sections are published on GitHub. Include only public-safe information.
+Replace PASS with FAIL for failures. Omit unverified checks and unknown skills.
+Keep each result on one line. Never include raw logs or secrets.
+
 ## Log
 ### Round <N>
 What you did this round. On rounds after the first, list each gate failure or

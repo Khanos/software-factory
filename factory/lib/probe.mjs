@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -33,6 +33,40 @@ export function defaultRunCmd(argv, timeoutSeconds) {
     return [124, res.stdout || "", String(res.error.message || res.error)];
   }
   return [res.status ?? 1, res.stdout || "", res.stderr || ""];
+}
+
+export function defaultRunCmdAsync(argv, timeoutSeconds) {
+  return new Promise((resolve) => {
+    const ms = Math.max(1000, Math.floor(timeoutSeconds * 1000));
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const child = spawn(argv[0], argv.slice(1), {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill("SIGTERM"); } catch {}
+      resolve([124, stdout, stderr || "timed out"]);
+    }, ms);
+    child.stdout?.setEncoding("utf-8");
+    child.stderr?.setEncoding("utf-8");
+    child.stdout?.on("data", (c) => { stdout += c; });
+    child.stderr?.on("data", (c) => { stderr += c; });
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve([124, stdout, String(err.message || err)]);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve([code ?? 1, stdout, stderr]);
+    });
+  });
 }
 
 export async function defaultFetchJson(url, headers, timeoutSeconds) {
@@ -82,7 +116,7 @@ function expandHealthCmd(template, model) {
   return out;
 }
 
-function runHealthChecks(pcfg, models, { runCmd, timeout }) {
+async function runHealthChecks(pcfg, models, { runCmd, timeout }) {
   const healthCmd = pcfg.health_check;
   if (!healthCmd) {
     return [models.length > 0, models.length > 0 ? "ok" : "no_models_configured", models];
@@ -90,7 +124,7 @@ function runHealthChecks(pcfg, models, { runCmd, timeout }) {
   const template = [...healthCmd];
   const perModel = template.some((t) => t.includes("{model}"));
   if (!perModel) {
-    const [code, stdout, stderr] = runCmd(template, timeout);
+    const [code, stdout, stderr] = await runCmd(template, timeout);
     if (code === 0) return [models.length > 0, models.length > 0 ? "ok" : "no_models_configured", models];
     const combined = `${stderr}\n${stdout}`;
     const detail = firstErrorLine(stdout, stderr);
@@ -100,11 +134,17 @@ function runHealthChecks(pcfg, models, { runCmd, timeout }) {
     return [false, `health_check_failed: ${detail}`, []];
   }
 
+  const results = await Promise.all(
+    models.map(async (model) => {
+      const cmd = expandHealthCmd(template, model);
+      const [code, stdout, stderr] = await runCmd(cmd, timeout);
+      return { model, code, stdout, stderr };
+    }),
+  );
+
   const supported = [];
   let lastDetail = "";
-  for (const model of models) {
-    const cmd = expandHealthCmd(template, model);
-    const [code, stdout, stderr] = runCmd(cmd, timeout);
+  for (const { model, code, stdout, stderr } of results) {
     if (code === 0) {
       supported.push(model);
       continue;
@@ -121,7 +161,7 @@ function runHealthChecks(pcfg, models, { runCmd, timeout }) {
 
 async function probeLiveModels(pcfg, { runCmd, fetchJson, env, timeout }) {
   if (pcfg.model_list_cmd) {
-    const [code, stdout] = runCmd([...pcfg.model_list_cmd], timeout);
+    const [code, stdout] = await runCmd([...pcfg.model_list_cmd], timeout);
     if (code === 0 && stdout.trim()) {
       try {
         const parsed = parseModelIds(JSON.parse(stdout));
@@ -150,15 +190,73 @@ async function probeLiveModels(pcfg, { runCmd, fetchJson, env, timeout }) {
   return null;
 }
 
+async function probeSingleProvider(pcfg, { which, runCmd, fetchJson, env, timeout }) {
+  if (pcfg.enabled === false) {
+    return { available: false, reason: "disabled", source: "config", models: [] };
+  }
+  if (pcfg.binary && !which(pcfg.binary)) {
+    return { available: false, reason: "binary_not_found", source: "local", models: [] };
+  }
+  if (pcfg.require_api_key && pcfg.api_key_env && !env[pcfg.api_key_env]) {
+    return { available: false, reason: `missing_env:${pcfg.api_key_env}`, source: "local", models: [] };
+  }
+  const authEnvAny = pcfg.auth_env_any || [];
+  const authPaths = pcfg.auth_paths || [];
+  if (authEnvAny.length || authPaths.length) {
+    const hasEnv = authEnvAny.some((v) => Boolean(env[v]));
+    const hasPath = authPaths.some((p) => fs.existsSync(expandHome(p)));
+    if (!hasEnv && !hasPath) {
+      return { available: false, reason: "auth_not_configured", source: "local", models: [] };
+    }
+  }
+  if (pcfg.auth_check) {
+    const [code] = await runCmd([...pcfg.auth_check], timeout);
+    if (code !== 0) {
+      return { available: false, reason: "auth_failed", source: "local", models: [] };
+    }
+  }
+
+  const catalogModels = [...(pcfg.models || [])];
+  const hasLiveSource = Boolean(pcfg.model_list_cmd || pcfg.base_url);
+  if (hasLiveSource) {
+    const liveModels = await probeLiveModels(pcfg, { runCmd, fetchJson, env, timeout });
+    if (liveModels !== null) {
+      const liveSet = new Set(liveModels);
+      const models = catalogModels.length ? catalogModels.filter((m) => liveSet.has(m)) : liveModels;
+      return {
+        available: models.length > 0,
+        reason: models.length > 0 ? "ok" : "no_matching_models",
+        source: "live",
+        models,
+      };
+    }
+    return {
+      available: catalogModels.length > 0,
+      reason: catalogModels.length > 0 ? "ok" : "no_models_configured",
+      source: "catalog_fallback",
+      models: catalogModels,
+    };
+  }
+
+  const [avail, reason, verifiedModels] = await runHealthChecks(pcfg, catalogModels, { runCmd, timeout });
+  return {
+    available: avail,
+    reason,
+    source: pcfg.health_check ? "health_check" : "catalog",
+    models: verifiedModels,
+  };
+}
+
 export async function probeProviders(
   config,
   {
     which = defaultWhich,
-    runCmd = defaultRunCmd,
+    runCmd = null,
     fetchJson = defaultFetchJson,
     env = process.env,
     cachePath = null,
     now = null,
+    forceRefresh = false,
   } = {},
 ) {
   const currentTime = now ?? Date.now() / 1000;
@@ -166,7 +264,7 @@ export async function probeProviders(
   const timeout = Number(probeCfg.timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS);
   const ttl = Number(probeCfg.cache_ttl_seconds ?? DEFAULT_CACHE_TTL_SECONDS);
 
-  if (cachePath && fs.existsSync(cachePath) && ttl > 0) {
+  if (!forceRefresh && cachePath && fs.existsSync(cachePath) && ttl > 0) {
     try {
       const cached = JSON.parse(fs.readFileSync(cachePath, "utf-8"));
       if (cached && currentTime - Number(cached.probed_at || 0) < ttl && cached.providers) {
@@ -175,69 +273,18 @@ export async function probeProviders(
     } catch {}
   }
 
+  const execCmd = runCmd || defaultRunCmdAsync;
+  const entries = Object.entries(config?.providers || {});
+  const settled = await Promise.all(
+    entries.map(async ([name, pcfg]) => [
+      name,
+      await probeSingleProvider(pcfg, { which, runCmd: execCmd, fetchJson, env, timeout }),
+    ]),
+  );
+
   const providersResult = {};
-  for (const [name, pcfg] of Object.entries(config?.providers || {})) {
-    if (pcfg.enabled === false) {
-      providersResult[name] = { available: false, reason: "disabled", source: "config", models: [] };
-      continue;
-    }
-    if (pcfg.binary && !which(pcfg.binary)) {
-      providersResult[name] = { available: false, reason: "binary_not_found", source: "local", models: [] };
-      continue;
-    }
-    if (pcfg.require_api_key && pcfg.api_key_env && !env[pcfg.api_key_env]) {
-      providersResult[name] = { available: false, reason: `missing_env:${pcfg.api_key_env}`, source: "local", models: [] };
-      continue;
-    }
-    const authEnvAny = pcfg.auth_env_any || [];
-    const authPaths = pcfg.auth_paths || [];
-    if (authEnvAny.length || authPaths.length) {
-      const hasEnv = authEnvAny.some((v) => Boolean(env[v]));
-      const hasPath = authPaths.some((p) => fs.existsSync(expandHome(p)));
-      if (!hasEnv && !hasPath) {
-        providersResult[name] = { available: false, reason: "auth_not_configured", source: "local", models: [] };
-        continue;
-      }
-    }
-    if (pcfg.auth_check) {
-      const [code] = runCmd([...pcfg.auth_check], timeout);
-      if (code !== 0) {
-        providersResult[name] = { available: false, reason: "auth_failed", source: "local", models: [] };
-        continue;
-      }
-    }
-
-    const catalogModels = [...(pcfg.models || [])];
-    const hasLiveSource = Boolean(pcfg.model_list_cmd || pcfg.base_url);
-    if (hasLiveSource) {
-      const liveModels = await probeLiveModels(pcfg, { runCmd, fetchJson, env, timeout });
-      if (liveModels !== null) {
-        const liveSet = new Set(liveModels);
-        const models = catalogModels.length ? catalogModels.filter((m) => liveSet.has(m)) : liveModels;
-        providersResult[name] = {
-          available: models.length > 0,
-          reason: models.length > 0 ? "ok" : "no_matching_models",
-          source: "live",
-          models,
-        };
-        continue;
-      }
-      providersResult[name] = {
-        available: catalogModels.length > 0,
-        reason: catalogModels.length > 0 ? "ok" : "no_models_configured",
-        source: "catalog_fallback",
-        models: catalogModels,
-      };
-      continue;
-    }
-
-    const [avail, reason, verifiedModels] = runHealthChecks(pcfg, catalogModels, { runCmd, timeout });
-    providersResult[name] = {
-      available: avail,
-      reason,
-      source: pcfg.health_check ? "health_check" : "catalog",
-      models: verifiedModels,
-    };
+  for (const [name, info] of settled) {
+    providersResult[name] = info;
   }
 
   const snapshot = { probed_at: currentTime, providers: providersResult };

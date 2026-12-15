@@ -286,9 +286,20 @@ export async function drainJobEvents(
           job.stage = stage;
         }
       } else if (atype === "approve") {
-        jobCmdFn("open-prs", job.id);
-        stage = "pr-ready";
-        job.stage = stage;
+        try {
+          jobCmdFn("open-prs", job.id);
+          stage = "pr-ready";
+          job.stage = stage;
+        } catch (err) {
+          state.superseded = state.superseded || [];
+          state.superseded.push({
+            seq,
+            at: utcNowIso(),
+            stage,
+            action: "approve",
+            reason: err?.message || "open-prs failed",
+          });
+        }
       } else if (atype === "resume-gate") {
         jobCmdFn("advance", job.id, "gate");
         stage = "gate";
